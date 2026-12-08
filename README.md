@@ -12,7 +12,7 @@ This project was generated with maximum quality standards from day one, includin
 - ✅ Security scanning (npm audit)
 - ✅ Type safety (strict TypeScript configuration)
 - ✅ Pre-commit hooks (quality checks)
-- ✅ CI/CD pipeline (GitHub Actions)
+- ✅ CI pipeline (GitHub Actions)
 - ✅ AI-assisted development (Claude Code skills and subagents)
 
 ## Installation
