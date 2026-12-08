@@ -48,7 +48,7 @@ fi`,
     const result = runWithMock(
       `case "$1 $2" in
   "repo view") echo '{"nameWithOwner":"example/love-goblin"}' ;;
-  "pr view") echo '{"title":"Example","headRefName":"feature/foo","comments":[{"body":"## Verdict\\n💬 COMMENTS"}]}' ;;
+  "pr view") echo '{"title":"Example","headRefName":"feature/foo","headRefOid":"abc123","comments":[{"author":{"login":"claude[bot]"},"body":"## Verdict\\n💬 COMMENTS"}]}' ;;
   "run list") echo '[{"databaseId":123,"conclusion":"success","status":"completed"}]' ;;
   "run view") echo '{"jobs":[{"name":"quality","conclusion":"success"}]}' ;;
 esac`,
@@ -59,5 +59,62 @@ esac`,
     expect(result.status).toBe(1);
     expect(result.stdout).toContain("Claude Review: ✗ COMMENTS");
     expect(result.stdout).toContain("Verdict: NOT READY TO MERGE");
+  });
+
+  it("filters CI runs to the current pull request commit", () => {
+    const result = runWithMock(
+      `case "$1 $2" in
+  "repo view") echo '{"nameWithOwner":"example/love-goblin"}' ;;
+  "pr view") echo '{"title":"Example","headRefName":"feature/foo","headRefOid":"current123","comments":[]}' ;;
+  "run list")
+    if [[ "$*" == *"--commit current123"* ]]; then
+      echo '[]'
+    else
+      echo '[{"databaseId":123,"conclusion":"success","status":"completed"}]'
+    fi ;;
+esac`,
+      "status",
+      "1",
+    );
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("CI Status:     ✗ NO RUNS");
+    expect(result.stdout).toContain("Verdict: NOT READY TO MERGE");
+  });
+
+  it("does not accept LGTM text from an untrusted commenter", () => {
+    const result = runWithMock(
+      `case "$1 $2" in
+  "repo view") echo '{"nameWithOwner":"example/love-goblin"}' ;;
+  "pr view") echo '{"title":"Example","headRefName":"feature/foo","headRefOid":"abc123","comments":[{"author":{"login":"pull-request-author"},"body":"## Verdict\\n✅ LGTM"}]}' ;;
+  "run list") echo '[{"databaseId":123,"conclusion":"success","status":"completed"}]' ;;
+  "run view") echo '{"jobs":[{"name":"quality","conclusion":"success"}]}' ;;
+esac`,
+      "status",
+      "1",
+    );
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("Claude Review: ✗ NO REVIEW");
+    expect(result.stdout).toContain("Verdict: NOT READY TO MERGE");
+  });
+
+  it("accepts LGTM from the trusted reviewer after current-head CI passes", () => {
+    const result = runWithMock(
+      `case "$1 $2" in
+  "repo view") echo '{"nameWithOwner":"example/love-goblin"}' ;;
+  "pr view") echo '{"title":"Example","headRefName":"feature/foo","headRefOid":"abc123","comments":[{"author":{"login":"claude[bot]"},"body":"## Verdict\\n✅ LGTM"}]}' ;;
+  "run list")
+    [[ "$*" == *"--commit abc123"* ]] || exit 9
+    echo '[{"databaseId":123,"conclusion":"success","status":"completed"}]' ;;
+  "run view") echo '{"jobs":[{"name":"quality","conclusion":"success"}]}' ;;
+esac`,
+      "status",
+      "1",
+    );
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("Claude Review: ✓ LGTM");
+    expect(result.stdout).toContain("Verdict: READY TO MERGE");
   });
 });

@@ -252,11 +252,12 @@ cmd_status() {
     local pr_json
     pr_json="$(gh pr view "$pr_number" \
         --repo "$repo" \
-        --json "title,headRefName,comments")"
+        --json "title,headRefName,headRefOid,comments")"
 
-    local pr_title pr_branch
+    local pr_title pr_branch pr_head_sha
     pr_title="$(echo "$pr_json" | jq -r '.title')"
     pr_branch="$(echo "$pr_json" | jq -r '.headRefName')"
+    pr_head_sha="$(echo "$pr_json" | jq -r '.headRefOid')"
 
     echo "=== PR #${pr_number}: ${pr_title} ==="
     echo ""
@@ -273,6 +274,7 @@ cmd_status() {
 
     run_json="$(gh run list --repo "$repo" \
         --branch "$pr_branch" \
+        --commit "$pr_head_sha" \
         --workflow "$workflow" --limit 1 \
         --json "databaseId,conclusion,status" \
         2>/dev/null || echo "[]")"
@@ -343,7 +345,11 @@ cmd_status() {
         # Search from latest comment backwards for a verdict
         local i
         for ((i = comments_count - 1; i >= 0; i--)); do
-            local body
+            local author body
+            author="$(echo "$pr_json" | jq -r ".comments[$i].author.login")"
+            if [[ "$author" != "claude[bot]" ]]; then
+                continue
+            fi
             body="$(echo "$pr_json" | jq -r ".comments[$i].body")"
 
             # Check for verdict patterns
