@@ -351,6 +351,10 @@ cmd_status() {
                 continue
             fi
             body="$(echo "$pr_json" | jq -r ".comments[$i].body")"
+            if [[ "$body" != *"$pr_head_sha"* && \
+                "$body" != *"${pr_head_sha:0:7}"* ]]; then
+                continue
+            fi
 
             # Check for verdict patterns
             if echo "$body" | grep -qE '✅\s*LGTM|Verdict:.*LGTM'; then

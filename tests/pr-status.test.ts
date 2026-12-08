@@ -48,7 +48,7 @@ fi`,
     const result = runWithMock(
       `case "$1 $2" in
   "repo view") echo '{"nameWithOwner":"example/love-goblin"}' ;;
-  "pr view") echo '{"title":"Example","headRefName":"feature/foo","headRefOid":"abc123","comments":[{"author":{"login":"claude[bot]"},"body":"## Verdict\\n💬 COMMENTS"}]}' ;;
+  "pr view") echo '{"title":"Example","headRefName":"feature/foo","headRefOid":"abc123","comments":[{"author":{"login":"claude[bot]"},"body":"Reviewed commit: abc123\\n## Verdict\\n💬 COMMENTS"}]}' ;;
   "run list") echo '[{"databaseId":123,"conclusion":"success","status":"completed"}]' ;;
   "run view") echo '{"jobs":[{"name":"quality","conclusion":"success"}]}' ;;
 esac`,
@@ -103,7 +103,7 @@ esac`,
     const result = runWithMock(
       `case "$1 $2" in
   "repo view") echo '{"nameWithOwner":"example/love-goblin"}' ;;
-  "pr view") echo '{"title":"Example","headRefName":"feature/foo","headRefOid":"abc123","comments":[{"author":{"login":"claude[bot]"},"body":"## Verdict\\n✅ LGTM"}]}' ;;
+  "pr view") echo '{"title":"Example","headRefName":"feature/foo","headRefOid":"abc123","comments":[{"author":{"login":"claude[bot]"},"body":"Reviewed commit: abc123\\n## Verdict\\n✅ LGTM"}]}' ;;
   "run list")
     [[ "$*" == *"--commit abc123"* ]] || exit 9
     echo '[{"databaseId":123,"conclusion":"success","status":"completed"}]' ;;
@@ -116,5 +116,22 @@ esac`,
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("Claude Review: ✓ LGTM");
     expect(result.stdout).toContain("Verdict: READY TO MERGE");
+  });
+
+  it("does not accept a trusted LGTM for an older revision", () => {
+    const result = runWithMock(
+      `case "$1 $2" in
+  "repo view") echo '{"nameWithOwner":"example/love-goblin"}' ;;
+  "pr view") echo '{"title":"Example","headRefName":"feature/foo","headRefOid":"new-head-123","comments":[{"author":{"login":"claude[bot]"},"body":"Reviewed commit: old-head-456\\n## Verdict\\n✅ LGTM"}]}' ;;
+  "run list") echo '[{"databaseId":123,"conclusion":"success","status":"completed"}]' ;;
+  "run view") echo '{"jobs":[{"name":"quality","conclusion":"success"}]}' ;;
+esac`,
+      "status",
+      "1",
+    );
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("Claude Review: ✗ NO REVIEW");
+    expect(result.stdout).toContain("Verdict: NOT READY TO MERGE");
   });
 });
