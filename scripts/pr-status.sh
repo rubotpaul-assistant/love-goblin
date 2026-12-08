@@ -137,7 +137,7 @@ cmd_view() {
         local status conclusion workflow branch
         local jq_tsv='[.workflowName, .headBranch,'
         jq_tsv+=' .status, (.conclusion // "—")] | @tsv'
-        read -r workflow branch status conclusion < <(
+        IFS=$'\t' read -r workflow branch status conclusion < <(
             echo "$run_json" | jq -r "$jq_tsv"
         )
 
@@ -365,7 +365,6 @@ cmd_status() {
                 break
             elif echo "$body" | grep -qE '💬\s*COMMENTS|Verdict:.*COMMENTS'; then
                 review_status="COMMENTS"
-                review_pass=true
                 break
             fi
         done
