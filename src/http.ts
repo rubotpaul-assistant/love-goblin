@@ -1,4 +1,7 @@
 import Fastify, { type FastifyInstance } from "fastify";
+import Database from "better-sqlite3";
+import { CardService, DeckService } from "./database";
+import { DomainError } from "./domain";
 
 const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const LOOPBACK_HOST = "127.0.0.1";
@@ -8,6 +11,13 @@ const ALLOWED_HEADERS = "Content-Type,X-Love-Goblin-Client,Idempotency-Key";
 export interface HttpServerOptions {
   allowedOrigins?: readonly string[];
   logger?: boolean;
+  database?: Database.Database;
+}
+
+function statusFor(error: DomainError): number {
+  if (error.code === "NOT_FOUND") return 404;
+  if (error.code === "CONFLICT") return 409;
+  return 400;
 }
 
 function normalizeOrigins(origins: readonly string[]): Set<string> {
@@ -32,6 +42,111 @@ export function createHttpServer(
     ],
   );
   const server = Fastify({ logger: options.logger ?? false });
+
+  if (options.database) {
+    const decks = new DeckService(options.database);
+    const cards = new CardService(options.database);
+    server.setErrorHandler((error, _request, reply) => {
+      if (error instanceof DomainError) {
+        return reply.code(statusFor(error)).send({
+          ok: false,
+          error: {
+            code: error.code,
+            message: error.message,
+            field: error.field,
+          },
+        });
+      }
+      return reply.code(500).send({
+        ok: false,
+        error: {
+          code: "INTERNAL_ERROR",
+          message: "Request failed",
+          field: null,
+        },
+      });
+    });
+    server.post<{ Params: { ownerId: string }; Body: unknown }>(
+      "/owners/:ownerId/decks",
+      async (request, reply) =>
+        reply.code(201).send({
+          ok: true,
+          data: decks.create(request.params.ownerId, request.body),
+        }),
+    );
+    server.get<{ Params: { ownerId: string; id: string } }>(
+      "/owners/:ownerId/decks/:id",
+      async (request) => ({
+        ok: true,
+        data: decks.get(request.params.ownerId, request.params.id),
+      }),
+    );
+    server.patch<{ Params: { ownerId: string; id: string }; Body: unknown }>(
+      "/owners/:ownerId/decks/:id",
+      async (request) => ({
+        ok: true,
+        data: decks.update(
+          request.params.ownerId,
+          request.params.id,
+          request.body,
+        ),
+      }),
+    );
+    server.post<{ Params: { ownerId: string; id: string } }>(
+      "/owners/:ownerId/decks/:id/archive",
+      async (request) => ({
+        ok: true,
+        data: decks.archive(request.params.ownerId, request.params.id),
+      }),
+    );
+    server.delete<{ Params: { ownerId: string; id: string } }>(
+      "/owners/:ownerId/decks/:id",
+      async (request) => ({
+        ok: true,
+        data: decks.delete(request.params.ownerId, request.params.id),
+      }),
+    );
+    server.post<{ Params: { ownerId: string }; Body: unknown }>(
+      "/owners/:ownerId/cards",
+      async (request, reply) =>
+        reply.code(201).send({
+          ok: true,
+          data: cards.create(request.params.ownerId, request.body),
+        }),
+    );
+    server.get<{ Params: { ownerId: string; id: string } }>(
+      "/owners/:ownerId/cards/:id",
+      async (request) => ({
+        ok: true,
+        data: cards.get(request.params.ownerId, request.params.id),
+      }),
+    );
+    server.patch<{ Params: { ownerId: string; id: string }; Body: unknown }>(
+      "/owners/:ownerId/cards/:id",
+      async (request) => ({
+        ok: true,
+        data: cards.update(
+          request.params.ownerId,
+          request.params.id,
+          request.body,
+        ),
+      }),
+    );
+    server.post<{ Params: { ownerId: string; id: string } }>(
+      "/owners/:ownerId/cards/:id/archive",
+      async (request) => ({
+        ok: true,
+        data: cards.archive(request.params.ownerId, request.params.id),
+      }),
+    );
+    server.delete<{ Params: { ownerId: string; id: string } }>(
+      "/owners/:ownerId/cards/:id",
+      async (request) => ({
+        ok: true,
+        data: cards.delete(request.params.ownerId, request.params.id),
+      }),
+    );
+  }
 
   server.addHook("onRequest", async (request, reply) => {
     const origin = request.headers.origin;
