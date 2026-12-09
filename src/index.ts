@@ -10,3 +10,4 @@ export function main(): void {
 
 export * from "./database";
 export * from "./domain";
+export * from "./http";
