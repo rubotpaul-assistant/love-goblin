@@ -12,6 +12,7 @@ export interface HttpServerOptions {
   allowedOrigins?: readonly string[];
   logger?: boolean;
   database?: Database.Database;
+  ownerId?: string;
 }
 
 function statusFor(error: DomainError): number {
@@ -32,9 +33,26 @@ function normalizeOrigins(origins: readonly string[]): Set<string> {
   return normalized;
 }
 
+function fastifyClientError(
+  error: unknown,
+): { statusCode: number; message: string } | null {
+  if (typeof error !== "object" || error === null) return null;
+  const candidate = error as { statusCode?: unknown; message?: unknown };
+  if (
+    typeof candidate.statusCode !== "number" ||
+    candidate.statusCode < 400 ||
+    candidate.statusCode >= 500 ||
+    typeof candidate.message !== "string"
+  ) {
+    return null;
+  }
+  return { statusCode: candidate.statusCode, message: candidate.message };
+}
+
 export function createHttpServer(
   options: HttpServerOptions = {},
 ): FastifyInstance {
+  const ownerId = options.ownerId ?? "local";
   const allowedOrigins = normalizeOrigins(
     options.allowedOrigins ?? [
       "http://127.0.0.1:4173",
@@ -57,6 +75,17 @@ export function createHttpServer(
           },
         });
       }
+      const clientError = fastifyClientError(error);
+      if (clientError) {
+        return reply.code(clientError.statusCode).send({
+          ok: false,
+          error: {
+            code: "INVALID_REQUEST",
+            message: clientError.message,
+            field: null,
+          },
+        });
+      }
       return reply.code(500).send({
         ok: false,
         error: {
@@ -66,84 +95,66 @@ export function createHttpServer(
         },
       });
     });
-    server.post<{ Params: { ownerId: string }; Body: unknown }>(
-      "/owners/:ownerId/decks",
-      async (request, reply) =>
-        reply.code(201).send({
-          ok: true,
-          data: decks.create(request.params.ownerId, request.body),
-        }),
-    );
-    server.get<{ Params: { ownerId: string; id: string } }>(
-      "/owners/:ownerId/decks/:id",
-      async (request) => ({
+    server.post<{ Body: unknown }>("/decks", async (request, reply) =>
+      reply.code(201).send({
         ok: true,
-        data: decks.get(request.params.ownerId, request.params.id),
+        data: decks.create(ownerId, request.body),
       }),
     );
-    server.patch<{ Params: { ownerId: string; id: string }; Body: unknown }>(
-      "/owners/:ownerId/decks/:id",
+    server.get<{ Params: { id: string } }>("/decks/:id", async (request) => ({
+      ok: true,
+      data: decks.get(ownerId, request.params.id),
+    }));
+    server.patch<{ Params: { id: string }; Body: unknown }>(
+      "/decks/:id",
       async (request) => ({
         ok: true,
-        data: decks.update(
-          request.params.ownerId,
-          request.params.id,
-          request.body,
-        ),
+        data: decks.update(ownerId, request.params.id, request.body),
       }),
     );
-    server.post<{ Params: { ownerId: string; id: string } }>(
-      "/owners/:ownerId/decks/:id/archive",
+    server.post<{ Params: { id: string } }>(
+      "/decks/:id/archive",
       async (request) => ({
         ok: true,
-        data: decks.archive(request.params.ownerId, request.params.id),
+        data: decks.archive(ownerId, request.params.id),
       }),
     );
-    server.delete<{ Params: { ownerId: string; id: string } }>(
-      "/owners/:ownerId/decks/:id",
+    server.delete<{ Params: { id: string } }>(
+      "/decks/:id",
       async (request) => ({
         ok: true,
-        data: decks.delete(request.params.ownerId, request.params.id),
+        data: decks.delete(ownerId, request.params.id),
       }),
     );
-    server.post<{ Params: { ownerId: string }; Body: unknown }>(
-      "/owners/:ownerId/cards",
-      async (request, reply) =>
-        reply.code(201).send({
-          ok: true,
-          data: cards.create(request.params.ownerId, request.body),
-        }),
-    );
-    server.get<{ Params: { ownerId: string; id: string } }>(
-      "/owners/:ownerId/cards/:id",
-      async (request) => ({
+    server.post<{ Body: unknown }>("/cards", async (request, reply) =>
+      reply.code(201).send({
         ok: true,
-        data: cards.get(request.params.ownerId, request.params.id),
+        data: cards.create(ownerId, request.body),
       }),
     );
-    server.patch<{ Params: { ownerId: string; id: string }; Body: unknown }>(
-      "/owners/:ownerId/cards/:id",
+    server.get<{ Params: { id: string } }>("/cards/:id", async (request) => ({
+      ok: true,
+      data: cards.get(ownerId, request.params.id),
+    }));
+    server.patch<{ Params: { id: string }; Body: unknown }>(
+      "/cards/:id",
       async (request) => ({
         ok: true,
-        data: cards.update(
-          request.params.ownerId,
-          request.params.id,
-          request.body,
-        ),
+        data: cards.update(ownerId, request.params.id, request.body),
       }),
     );
-    server.post<{ Params: { ownerId: string; id: string } }>(
-      "/owners/:ownerId/cards/:id/archive",
+    server.post<{ Params: { id: string } }>(
+      "/cards/:id/archive",
       async (request) => ({
         ok: true,
-        data: cards.archive(request.params.ownerId, request.params.id),
+        data: cards.archive(ownerId, request.params.id),
       }),
     );
-    server.delete<{ Params: { ownerId: string; id: string } }>(
-      "/owners/:ownerId/cards/:id",
+    server.delete<{ Params: { id: string } }>(
+      "/cards/:id",
       async (request) => ({
         ok: true,
-        data: cards.delete(request.params.ownerId, request.params.id),
+        data: cards.delete(ownerId, request.params.id),
       }),
     );
   }
