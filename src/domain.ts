@@ -28,6 +28,17 @@ export const updateDeckSchema = z
     access_scope: z.enum(accessScopes).optional(),
   })
   .strict()
+  .superRefine((value, context) => {
+    for (const [field, fieldValue] of Object.entries(value)) {
+      if (fieldValue === undefined) {
+        context.addIssue({
+          code: "custom",
+          message: "Patch fields cannot be undefined",
+          path: [field],
+        });
+      }
+    }
+  })
   .refine(
     (value) => Object.keys(value).length > 0,
     "Patch must contain a field",

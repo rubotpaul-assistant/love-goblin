@@ -81,6 +81,29 @@ describe("DeckService", () => {
     );
   });
 
+  it("rejects undefined patch values without changing the deck", () => {
+    const decks = service();
+    const created = decks.create("owner-1", {
+      ...input,
+      description: "Keep this note",
+    });
+
+    expect(() =>
+      decks.update("owner-1", created.id, { description: undefined }),
+    ).toThrowError(
+      expect.objectContaining({
+        code: "VALIDATION_ERROR",
+        field: "description",
+      }),
+    );
+    expect(() =>
+      decks.update("owner-1", created.id, { name: undefined }),
+    ).toThrowError(
+      expect.objectContaining({ code: "VALIDATION_ERROR", field: "name" }),
+    );
+    expect(decks.get("owner-1", created.id)).toEqual(created);
+  });
+
   it("rejects mutations to upstream decks", () => {
     const database = new Database(":memory:");
     const decks = service(database);
