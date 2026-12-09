@@ -7,3 +7,6 @@ export function greeting(): string {
 export function main(): void {
   console.log(greeting());
 }
+
+export * from "./database";
+export * from "./domain";
