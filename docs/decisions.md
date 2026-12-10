@@ -21,3 +21,6 @@
 - Do not claim encryption at rest: SQLite data and export artifacts rely on host storage protection. Export files use mode `0600`, CSV bundle directories use `0700`, and the configured artifact parent is created with `0700` when absent.
 - Expose local capabilities through the official MCP TypeScript SDK over stdio. Resolve owner, database, and export paths from local process configuration rather than tool arguments; preserve domain envelopes and validation at the transport boundary.
 - Keep authoritative Warmly MCP reads explicit: request `catalog_origin: "warmly"` and return `INTEGRATION_UNAVAILABLE` until a verified upstream contract and credentials exist. Never synthesize upstream catalog data.
+- Serve the focused companion UI only on loopback, reject unexpected origins, and require same-origin mutation requests. Reuse domain services for every write so validation, owner scoping, confirmation, and idempotency remain transport-independent.
+- Keep sensitive reflection and memory content out of URLs and shared projections. Render private records only in their owner-scoped views, with explicit confirmation for memory persistence and full deletion.
+- Run browser acceptance against the persisted SQLite database through the real HTTP server. Where the host lacks Chromium libraries, use a temporary unprivileged library bundle rather than mutating the system.

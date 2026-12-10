@@ -46,6 +46,11 @@ Hello from love-goblin!
 The stdio MCP server and its complete tool reference are documented in
 [`docs/mcp.md`](docs/mcp.md).
 
+The local companion UI is served by the application on a loopback address. It
+provides persisted deck/card workflows, session history, private memories,
+invitation settings and inbox, exports, and exact-confirmation full deletion.
+It does not provide or simulate the unavailable authoritative Warmly catalog.
+
 ## Development
 
 ### Local data exports and deletion
@@ -83,6 +88,9 @@ npm run format
 
 # Build project
 npm run build
+
+# Run the real-browser companion UI acceptance workflow
+npm run test:e2e
 ```
 
 ### Quality Tools

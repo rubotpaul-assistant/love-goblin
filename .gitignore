@@ -1,6 +1,7 @@
 node_modules/
 dist/
 coverage/
+love-goblin-exports/
 .env
 .env.*
 !.env.example
