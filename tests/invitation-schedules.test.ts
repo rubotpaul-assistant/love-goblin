@@ -265,6 +265,53 @@ describe("InvitationScheduleService lifecycle", () => {
     ).toEqual([]);
   });
 
+  it("uses exact minute boundaries and evaluates every schedule page", () => {
+    let id = 0;
+    const schedules = new InvitationScheduleService(
+      new Database(":memory:"),
+      () => new Date("2026-12-10T09:00:30.000Z"),
+      () => `schedule-${String(++id).padStart(3, "0")}`,
+    );
+    for (let index = 0; index < 101; index += 1) {
+      schedules.create("owner-1", {
+        idempotency_key: `create-${index}`,
+        days_of_week: [4],
+        local_time: "09:01",
+        timezone: "UTC",
+      });
+    }
+
+    const generated = schedules.generate(
+      "owner-1",
+      new Date("2026-12-10T09:00:30.000Z"),
+      new Date("2026-12-10T09:02:00.000Z"),
+    );
+    expect(generated).toHaveLength(101);
+    expect(
+      generated.every(
+        ({ scheduled_at }) => scheduled_at === "2026-12-10T09:01:00.000Z",
+      ),
+    ).toBe(true);
+
+    const late = new InvitationScheduleService(
+      new Database(":memory:"),
+      () => new Date("2026-12-10T09:01:30.000Z"),
+    );
+    late.create("owner-1", {
+      idempotency_key: "late",
+      days_of_week: [4],
+      local_time: "09:01",
+      timezone: "UTC",
+    });
+    expect(
+      late.generate(
+        "owner-1",
+        new Date("2026-12-10T09:00:00.000Z"),
+        new Date("2026-12-10T09:02:00.000Z"),
+      ),
+    ).toEqual([]);
+  });
+
   it("persists worker progress, catches up the newest occurrence, and paginates the inbox", () => {
     const database = new Database(":memory:");
     let id = 0;

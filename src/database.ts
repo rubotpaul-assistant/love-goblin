@@ -1727,10 +1727,7 @@ export class InvitationScheduleService {
     }
     return this.database
       .transaction(() => {
-        const schedules = this.list(ownerId, {
-          limit: 100,
-          enabled: true,
-        }).items;
+        const schedules = this.listAllEnabled(ownerId);
         const created: Invitation[] = [];
         for (const schedule of schedules) {
           const occurrence = this.findOccurrence(schedule, from, through);
@@ -1829,7 +1826,7 @@ export class InvitationScheduleService {
     from: Date,
     through: Date,
   ): Invitation[] {
-    const schedules = this.list(ownerId, { limit: 100, enabled: true }).items;
+    const schedules = this.listAllEnabled(ownerId);
     const created: Invitation[] = [];
     for (const schedule of schedules) {
       const occurrence = this.findOccurrence(schedule, from, through, true);
@@ -1877,7 +1874,8 @@ export class InvitationScheduleService {
     const enabledAt = schedule.enabled_at
       ? new Date(schedule.enabled_at).getTime()
       : from.getTime();
-    const start = Math.max(from.getTime(), enabledAt);
+    const lowerBound = Math.max(from.getTime(), enabledAt);
+    const start = Math.ceil(lowerBound / 60_000) * 60_000;
     let found:
       { instant: Date; localDate: string; localTime: string } | undefined;
     for (let time = start; time < through.getTime(); time += 60_000) {
@@ -1899,6 +1897,17 @@ export class InvitationScheduleService {
       }
     }
     return found;
+  }
+
+  private listAllEnabled(ownerId: string): InvitationSchedule[] {
+    const schedules: InvitationSchedule[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = this.list(ownerId, { limit: 100, enabled: true, cursor });
+      schedules.push(...page.items);
+      cursor = page.next_cursor ?? undefined;
+    } while (cursor);
+    return schedules;
   }
 
   private isQuiet(schedule: InvitationSchedule, localTime: string): boolean {
