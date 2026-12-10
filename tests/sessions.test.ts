@@ -91,6 +91,39 @@ describe("ConversationSessionService lifecycle", () => {
     );
   });
 
+  it("rejects explicit undefined patch fields", () => {
+    const service = new ConversationSessionService(
+      new Database(":memory:"),
+      () => new Date("2026-12-10T08:19:00Z"),
+      () => "session-1",
+    );
+    const created = service.create("owner-1", {
+      effective_at: "2026-12-10T08:00:00-08:00",
+      timezone: "America/Los_Angeles",
+      private_reflection: "Sensitive",
+    });
+
+    expect(() =>
+      service.update("owner-1", created.id, {
+        private_reflection: undefined,
+      }),
+    ).toThrowError(/cannot be undefined/);
+    expect(service.get("owner-1", created.id).private_reflection).toBe(
+      "Sensitive",
+    );
+  });
+
+  it("rejects impossible effective calendar dates", () => {
+    const service = new ConversationSessionService(new Database(":memory:"));
+
+    expect(() =>
+      service.create("owner-1", {
+        effective_at: "2026-02-30T10:00:00Z",
+        timezone: "UTC",
+      }),
+    ).toThrowError(/valid offset-bearing timestamp/);
+  });
+
   it("lists deterministically with status filtering and pagination", () => {
     const database = new Database(":memory:");
     let id = 0;
@@ -183,6 +216,11 @@ describe("ConversationSessionService lifecycle", () => {
         idempotency_key: "after-skip",
       }).draw.id,
     ).toBe("draw-2");
+    expect(
+      service.draw("owner-1", session.id, {
+        idempotency_key: "second-request",
+      }).draw,
+    ).toEqual(first.draw);
   });
 
   it("replays skips and preserves exhaustion explanations", () => {
@@ -333,6 +371,11 @@ describe("ConversationSessionService lifecycle", () => {
     ).toEqual({ count: 0 });
     expect(
       database.prepare("SELECT COUNT(*) AS count FROM card_draws").get(),
+    ).toEqual({ count: 0 });
+    expect(
+      database
+        .prepare("SELECT COUNT(*) AS count FROM session_draw_receipts")
+        .get(),
     ).toEqual({ count: 0 });
     expect(cards.get("owner-1", "card-1").question).toBe(
       "What feels important today?",

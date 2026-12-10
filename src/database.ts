@@ -118,6 +118,13 @@ CREATE TABLE IF NOT EXISTS session_cards (
 );
 CREATE INDEX IF NOT EXISTS session_cards_session
   ON session_cards(owner_id, session_id, added_at, id);
+CREATE TABLE IF NOT EXISTS session_draw_receipts (
+  owner_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  response_payload TEXT NOT NULL,
+  PRIMARY KEY (owner_id, session_id, idempotency_key)
+);
 `;
 
 type DeckRow = Omit<Deck, "archived"> & { archived: 0 | 1 };
@@ -766,6 +773,18 @@ export class ConversationSessionService {
           "CONFLICT",
           "Completed sessions cannot draw cards",
         );
+      const receipt = this.database
+        .prepare(
+          `SELECT response_payload FROM session_draw_receipts
+           WHERE owner_id = ? AND session_id = ? AND idempotency_key = ?`,
+        )
+        .get(ownerId, id, parsed.data.idempotency_key) as
+        { response_payload: string } | undefined;
+      if (receipt)
+        return JSON.parse(receipt.response_payload) as {
+          draw: CardDraw;
+          exhaustion_explanation: string | null;
+        };
       const existing = this.currentDraw(ownerId, id);
       if (existing) {
         const stored = this.database
@@ -775,10 +794,12 @@ export class ConversationSessionService {
           .get(ownerId, existing.id) as {
           exhaustion_explanation: string | null;
         };
-        return {
+        const result = {
           draw: existing,
           exhaustion_explanation: stored.exhaustion_explanation,
         };
+        this.storeDrawReceipt(ownerId, id, parsed.data.idempotency_key, result);
+        return result;
       }
       const cards = new CardService(
         this.database,
@@ -800,9 +821,34 @@ export class ConversationSessionService {
            WHERE owner_id = ? AND id = ? AND session_id IS NULL`,
         )
         .run(id, ownerId, result.draw.id);
-      return { ...result, draw: { ...result.draw, session_id: id } };
+      const sessionResult = {
+        ...result,
+        draw: { ...result.draw, session_id: id },
+      };
+      this.storeDrawReceipt(
+        ownerId,
+        id,
+        parsed.data.idempotency_key,
+        sessionResult,
+      );
+      return sessionResult;
     });
     return transaction.immediate();
+  }
+
+  private storeDrawReceipt(
+    ownerId: string,
+    sessionId: string,
+    idempotencyKey: string,
+    result: { draw: CardDraw; exhaustion_explanation: string | null },
+  ): void {
+    this.database
+      .prepare(
+        `INSERT INTO session_draw_receipts
+         (owner_id, session_id, idempotency_key, response_payload)
+         VALUES (?, ?, ?, ?)`,
+      )
+      .run(ownerId, sessionId, idempotencyKey, JSON.stringify(result));
   }
 
   public skipDraw(ownerId: string, id: string, input: SkipCardInput): CardDraw {
@@ -853,6 +899,12 @@ export class ConversationSessionService {
       card_id: parsed.data.card_id ?? null,
     });
     const transaction = this.database.transaction(() => {
+      const currentSession = this.get(ownerId, id);
+      if (currentSession.status === "completed")
+        throw new DomainError(
+          "CONFLICT",
+          "Completed sessions cannot add cards",
+        );
       const replay = this.database
         .prepare(
           "SELECT * FROM session_cards WHERE owner_id = ? AND idempotency_key = ?",
@@ -1025,6 +1077,11 @@ export class ConversationSessionService {
   public delete(ownerId: string, id: string): { id: string; deleted: true } {
     this.get(ownerId, id);
     const transaction = this.database.transaction(() => {
+      this.database
+        .prepare(
+          "DELETE FROM session_draw_receipts WHERE owner_id = ? AND session_id = ?",
+        )
+        .run(ownerId, id);
       this.database
         .prepare("DELETE FROM card_draws WHERE owner_id = ? AND session_id = ?")
         .run(ownerId, id);

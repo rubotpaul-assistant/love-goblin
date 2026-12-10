@@ -90,15 +90,25 @@ export const favoriteCardSchema = z
 
 export type FavoriteCardInput = z.infer<typeof favoriteCardSchema>;
 
-const offsetTimestamp = z
-  .string()
-  .refine(
-    (value) =>
-      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(
-        value,
-      ) && !Number.isNaN(Date.parse(value)),
-    "Effective time must be a valid offset-bearing timestamp",
+const offsetTimestampPattern =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+const offsetTimestamp = z.string().refine((value) => {
+  const match = offsetTimestampPattern.exec(value);
+  if (!match || Number.isNaN(Date.parse(value))) return false;
+  const [, year, month, day, hour, minute, second = "0"] = match;
+  const calendarDate = new Date(
+    Date.UTC(Number(year), Number(month) - 1, Number(day)),
   );
+  return (
+    calendarDate.getUTCFullYear() === Number(year) &&
+    calendarDate.getUTCMonth() === Number(month) - 1 &&
+    calendarDate.getUTCDate() === Number(day) &&
+    Number(hour) <= 23 &&
+    Number(minute) <= 59 &&
+    Number(second) <= 59
+  );
+}, "Effective time must be a valid offset-bearing timestamp");
 const ianaTimezone = z.string().refine((value) => {
   try {
     new Intl.DateTimeFormat("en-US", { timeZone: value });
@@ -131,6 +141,10 @@ export const updateSessionSchema = z
     private_reflection: z.string().trim().max(10000).nullable().optional(),
   })
   .strict()
+  .refine(
+    (value) => Object.values(value).every((field) => field !== undefined),
+    "Patch fields cannot be undefined",
+  )
   .refine(
     (value) => Object.keys(value).length > 0,
     "Patch must contain a field",
