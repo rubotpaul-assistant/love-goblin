@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   Card,
   CardDraw,
@@ -757,40 +757,68 @@ export class ConversationSessionService {
     id: string,
     input: DrawCardInput,
   ): { draw: CardDraw; exhaustion_explanation: string | null } {
-    const session = this.get(ownerId, id);
-    if (session.status === "completed")
-      throw new DomainError("CONFLICT", "Completed sessions cannot draw cards");
-    const existing = this.currentDraw(ownerId, id);
-    if (existing) return { draw: existing, exhaustion_explanation: null };
-
-    const cards = new CardService(
-      this.database,
-      this.now,
-      this.makeId,
-      this.random,
-    );
-    const result = cards.draw(ownerId, {
-      ...input,
-      idempotency_key: `session:${id}:draw:${input.idempotency_key}`,
+    const parsed = drawCardSchema.safeParse(input);
+    if (!parsed.success) throw validationError(parsed.error);
+    const transaction = this.database.transaction(() => {
+      const session = this.get(ownerId, id);
+      if (session.status === "completed")
+        throw new DomainError(
+          "CONFLICT",
+          "Completed sessions cannot draw cards",
+        );
+      const existing = this.currentDraw(ownerId, id);
+      if (existing) {
+        const stored = this.database
+          .prepare(
+            "SELECT exhaustion_explanation FROM card_draws WHERE owner_id = ? AND id = ?",
+          )
+          .get(ownerId, existing.id) as {
+          exhaustion_explanation: string | null;
+        };
+        return {
+          draw: existing,
+          exhaustion_explanation: stored.exhaustion_explanation,
+        };
+      }
+      const cards = new CardService(
+        this.database,
+        this.now,
+        this.makeId,
+        this.random,
+      );
+      const result = cards.draw(ownerId, {
+        ...parsed.data,
+        idempotency_key: this.sessionKey(
+          id,
+          "draw",
+          parsed.data.idempotency_key,
+        ),
+      });
+      this.database
+        .prepare(
+          `UPDATE card_draws SET session_id = ?
+           WHERE owner_id = ? AND id = ? AND session_id IS NULL`,
+        )
+        .run(id, ownerId, result.draw.id);
+      return { ...result, draw: { ...result.draw, session_id: id } };
     });
-    this.database
-      .prepare(
-        `UPDATE card_draws SET session_id = ?
-         WHERE owner_id = ? AND id = ? AND session_id IS NULL`,
-      )
-      .run(id, ownerId, result.draw.id);
-    return { ...result, draw: { ...result.draw, session_id: id } };
+    return transaction.immediate();
   }
 
   public skipDraw(ownerId: string, id: string, input: SkipCardInput): CardDraw {
+    const parsed = skipCardSchema.safeParse(input);
+    if (!parsed.success) throw validationError(parsed.error);
     const session = this.get(ownerId, id);
     if (session.status === "completed")
       throw new DomainError("CONFLICT", "Completed sessions cannot skip cards");
-    const current = this.currentDraw(ownerId, id);
-    if (!current || current.id !== input.draw_id)
+    const draw = new CardService(this.database).getDraw(
+      ownerId,
+      parsed.data.draw_id,
+    );
+    if (draw.session_id !== id)
       throw new DomainError(
         "CONFLICT",
-        "Only the session's current draw can be skipped",
+        "Only a draw from this session can be skipped",
       );
     return new CardService(
       this.database,
@@ -798,9 +826,15 @@ export class ConversationSessionService {
       this.makeId,
       this.random,
     ).skip(ownerId, {
-      ...input,
-      idempotency_key: `session:${id}:skip:${input.idempotency_key}`,
+      ...parsed.data,
+      idempotency_key: this.sessionKey(id, "skip", parsed.data.idempotency_key),
     });
+  }
+
+  private sessionKey(id: string, operation: string, key: string): string {
+    return createHash("sha256")
+      .update(JSON.stringify([id, operation, key]))
+      .digest("hex");
   }
 
   public addCard(
@@ -899,7 +933,13 @@ export class ConversationSessionService {
       timezone: session.timezone,
       participant_labels: session.participant_labels,
       status: session.status,
-      cards: this.listCards(ownerId, id),
+      cards: this.listCards(ownerId, id).map((card) => {
+        const addition = { ...card };
+        const snapshot = { ...card.card_snapshot };
+        delete (addition as Partial<SessionCard>).owner_id;
+        delete (snapshot as Partial<Card>).owner_id;
+        return { ...addition, card_snapshot: snapshot };
+      }),
     };
   }
 

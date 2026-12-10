@@ -120,14 +120,16 @@ export const createSessionSchema = z
   })
   .strict();
 
-export const updateSessionSchema = createSessionSchema
-  .pick({
-    effective_at: true,
-    timezone: true,
-    participant_labels: true,
-    private_reflection: true,
+export const updateSessionSchema = z
+  .object({
+    effective_at: offsetTimestamp.optional(),
+    timezone: ianaTimezone.optional(),
+    participant_labels: z
+      .array(z.string().trim().min(1).max(120))
+      .max(20)
+      .optional(),
+    private_reflection: z.string().trim().max(10000).nullable().optional(),
   })
-  .partial()
   .strict()
   .refine(
     (value) => Object.keys(value).length > 0,
@@ -183,7 +185,11 @@ export interface SharedSessionMaterials {
   timezone: string;
   participant_labels: string[];
   status: "active" | "completed";
-  cards: SessionCard[];
+  cards: Array<
+    Omit<SessionCard, "owner_id" | "card_snapshot"> & {
+      card_snapshot: Omit<Card, "owner_id">;
+    }
+  >;
 }
 
 export const createCardSchema = z

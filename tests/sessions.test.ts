@@ -66,6 +66,31 @@ describe("ConversationSessionService lifecycle", () => {
     expect(() => service.get("owner-1", created.id)).toThrow(DomainError);
   });
 
+  it("preserves omitted fields in partial updates", () => {
+    const service = new ConversationSessionService(
+      new Database(":memory:"),
+      () => new Date("2026-12-10T07:49:00Z"),
+      () => "session-1",
+    );
+    const created = service.create("owner-1", {
+      effective_at: "2026-12-10T08:00:00-08:00",
+      timezone: "America/Los_Angeles",
+      participant_labels: ["Geoff", "Freedom"],
+      private_reflection: "Sensitive",
+    });
+
+    expect(
+      service.update("owner-1", created.id, { timezone: "UTC" }),
+    ).toMatchObject({
+      timezone: "UTC",
+      participant_labels: ["Geoff", "Freedom"],
+      private_reflection: "Sensitive",
+    });
+    expect(() => service.update("owner-1", created.id, {})).toThrow(
+      "Patch must contain a field",
+    );
+  });
+
   it("lists deterministically with status filtering and pagination", () => {
     const database = new Database(":memory:");
     let id = 0;
@@ -160,6 +185,40 @@ describe("ConversationSessionService lifecycle", () => {
     ).toBe("draw-2");
   });
 
+  it("replays skips and preserves exhaustion explanations", () => {
+    const { service, session } = drawFixture();
+    const first = service.draw("owner-1", session.id, {
+      idempotency_key: "first-request",
+    }).draw;
+    const skipInput = {
+      draw_id: first.id,
+      idempotency_key: "skip-first",
+    };
+    const skipped = service.skipDraw("owner-1", session.id, skipInput);
+    expect(service.skipDraw("owner-1", session.id, skipInput)).toEqual(skipped);
+
+    const exhausted = service.draw("owner-1", session.id, {
+      idempotency_key: "exhausted",
+    });
+    expect(exhausted.exhaustion_explanation).toMatch(/recent draws/);
+    expect(
+      service.draw("owner-1", session.id, {
+        idempotency_key: "reuse-exhausted",
+      }),
+    ).toEqual(exhausted);
+  });
+
+  it("validates caller retry keys before internal namespacing", () => {
+    const { service, session } = drawFixture();
+    expect(() =>
+      service.draw("owner-1", session.id, { idempotency_key: "" }),
+    ).toThrowError(expect.objectContaining({ code: "VALIDATION_ERROR" }));
+    expect(
+      service.draw("owner-1", session.id, { idempotency_key: "x".repeat(200) })
+        .draw.id,
+    ).toBe("draw-1");
+  });
+
   it("rejects cross-session draws and draws after completion", () => {
     const { service, session } = drawFixture();
     const draw = service.draw("owner-1", session.id, {
@@ -250,6 +309,8 @@ describe("ConversationSessionService lifecycle", () => {
     });
     expect(materials).not.toHaveProperty("private_reflection");
     expect(materials).not.toHaveProperty("owner_id");
+    expect(materials.cards[0]).not.toHaveProperty("owner_id");
+    expect(materials.cards[0]?.card_snapshot).not.toHaveProperty("owner_id");
   });
 
   it("deletes session-owned children without deleting cards or decks", () => {
