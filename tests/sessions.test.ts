@@ -223,6 +223,21 @@ describe("ConversationSessionService lifecycle", () => {
     ).toEqual(first.draw);
   });
 
+  it("rejects reused draw keys with different filters", () => {
+    const { service, session } = drawFixture();
+    service.draw("owner-1", session.id, {
+      idempotency_key: "same-request",
+      include_topics: ["connection"],
+    });
+
+    expect(() =>
+      service.draw("owner-1", session.id, {
+        idempotency_key: "same-request",
+        include_topics: ["play"],
+      }),
+    ).toThrowError(expect.objectContaining({ code: "CONFLICT" }));
+  });
+
   it("replays skips and preserves exhaustion explanations", () => {
     const { service, session } = drawFixture();
     const first = service.draw("owner-1", session.id, {
