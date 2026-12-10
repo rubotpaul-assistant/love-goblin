@@ -8,6 +8,7 @@
 - [x] Favorites use explicit set/unset writes with operation-scoped idempotency receipts and survive database restart.
 - [x] Owner-scoped conversation sessions support validated lifecycle writes, deterministic filtered pagination, reusable current draws, immutable used-card snapshots, completion, sensitive reflection handling, cascades, retry-safe additions, and restart persistence.
 - [x] Confirmed saved memories support owner-scoped lifecycle writes, deterministic session/subject filtering, renewed confirmation for sensitive edits, cascade cleanup, operation-scoped retry receipts, concurrent replay, and restart persistence.
+- [x] Local invitation schedules support owner-scoped lifecycle writes, deterministic pagination, quiet hours, DST-safe unique occurrences, persisted restart catch-up, concurrent-worker deduplication, and a local inbox without implicit sessions or participant contact.
 - [ ] Reminders, export, and full deletion.
 - [ ] Functional UI, MCP transport/schema tests, and browser E2E tests.
 
