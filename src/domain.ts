@@ -49,6 +49,47 @@ export type UpdateDeckInput = z.infer<typeof updateDeckSchema>;
 
 const metadataValue = z.string().trim().min(1).max(120);
 
+export const cardListQuerySchema = z
+  .object({
+    limit: z.number().int().min(1).max(100).default(50),
+    cursor: z.string().min(1).optional(),
+    deck_id: z.string().trim().min(1).optional(),
+    relationship_context: metadataValue.optional(),
+    depth: metadataValue.optional(),
+    max_estimated_minutes: z.number().int().positive().max(1440).optional(),
+    include_topics: z.array(metadataValue).max(100).default([]),
+    exclude_topics: z.array(metadataValue).max(100).default([]),
+  })
+  .strict();
+
+export type CardListQuery = z.input<typeof cardListQuerySchema>;
+
+export const drawCardSchema = cardListQuerySchema
+  .omit({ limit: true, cursor: true })
+  .extend({ idempotency_key: z.string().trim().min(1).max(200) })
+  .strict();
+
+export type DrawCardInput = z.input<typeof drawCardSchema>;
+
+export const skipCardSchema = z
+  .object({
+    draw_id: z.string().trim().min(1),
+    idempotency_key: z.string().trim().min(1).max(200),
+  })
+  .strict();
+
+export type SkipCardInput = z.infer<typeof skipCardSchema>;
+
+export const favoriteCardSchema = z
+  .object({
+    card_id: z.string().trim().min(1),
+    favorite: z.boolean(),
+    idempotency_key: z.string().trim().min(1).max(200),
+  })
+  .strict();
+
+export type FavoriteCardInput = z.infer<typeof favoriteCardSchema>;
+
 export const createCardSchema = z
   .object({
     deck_id: z.string().trim().min(1),
@@ -105,9 +146,27 @@ export interface Card extends CreateCardInput {
   updated_at: string;
 }
 
+export interface CardDraw {
+  id: string;
+  owner_id: string;
+  card_id: string;
+  card_snapshot: Card;
+  drawn_at: string;
+  status: "drawn" | "skipped" | "used";
+  session_id: string | null;
+}
+
+export interface Favorite {
+  owner_id: string;
+  card_id: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export class DomainError extends Error {
   public constructor(
-    public readonly code: "VALIDATION_ERROR" | "NOT_FOUND" | "CONFLICT",
+    public readonly code:
+      "VALIDATION_ERROR" | "NOT_FOUND" | "CONFLICT" | "NO_MATCH",
     message: string,
     public readonly field: string | null = null,
   ) {

@@ -5,3 +5,6 @@
 - Treat `warmly` catalog records as read-only. Local creation is restricted to `custom` records.
 - Store timestamps as UTC ISO 8601 strings and inject clocks and ID generators for deterministic tests.
 - SQLite files are not claimed to be encrypted. Application data will default to a configurable local data directory when runtime wiring is added.
+- Order card lists by creation timestamp and opaque ID so pagination is deterministic. Treat every selected filter as a hard constraint; absent metadata never satisfies a requested value.
+- Persist card snapshots at draw time. Prefer cards outside the owner's last ten draws and, only when that set is exhausted, select the least recently drawn eligible card without relaxing filters.
+- Model favorites as explicit set/unset state, not toggles. Scope idempotency receipts by owner and operation so one caller key can safely identify different kinds of writes.
