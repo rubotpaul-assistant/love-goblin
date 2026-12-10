@@ -45,6 +45,21 @@ Hello from love-goblin!
 
 ## Development
 
+### Local data exports and deletion
+
+Owner exports are written only to the configured local artifact directory. JSON
+exports are single files; CSV exports are directories with one file per entity.
+New artifact files use permissions `0600`, and new CSV bundle and artifact
+directories use `0700`. The returned path is a local artifact reference, not an
+upload or an application-managed backup.
+
+Full deletion requires the exact confirmation `DELETE_ALL_USER_DATA` and removes
+the owner's mutable records from the active SQLite database. It does not remove
+exports already created, filesystem snapshots, or external backups; whoever
+controls those copies must delete them separately. The application does not
+claim encryption at rest: SQLite and export files depend on the host filesystem
+or volume encryption and access controls.
+
 ### Running Quality Checks
 
 ```bash

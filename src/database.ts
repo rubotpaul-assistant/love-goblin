@@ -1,5 +1,7 @@
 import Database from "better-sqlite3";
 import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import {
   Card,
   CardDraw,
@@ -41,6 +43,12 @@ import {
   Invitation,
   invitationListQuerySchema,
   InvitationListQuery,
+  ExportArtifact,
+  ExportDataInput,
+  exportDataSchema,
+  DeleteAllDataInput,
+  DeleteAllDataReceipt,
+  deleteAllDataSchema,
 } from "./domain";
 
 const migration = `
@@ -204,6 +212,10 @@ CREATE INDEX IF NOT EXISTS invitations_owner_created
 CREATE TABLE IF NOT EXISTS invitation_worker_state (
   owner_id TEXT PRIMARY KEY,
   last_evaluated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS owner_deletion_receipts (
+  owner_id TEXT PRIMARY KEY,
+  deleted_at TEXT NOT NULL
 );
 `;
 
@@ -1966,6 +1978,162 @@ export class InvitationScheduleService {
         createHash("sha256").update(payload).digest("hex"),
         JSON.stringify(response),
       );
+  }
+}
+
+const exportTables = [
+  "decks",
+  "cards",
+  "card_draws",
+  "favorites",
+  "conversation_sessions",
+  "session_cards",
+  "saved_memories",
+  "invitation_schedules",
+  "invitations",
+] as const;
+
+function csvCell(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  const text = typeof value === "string" ? value : String(value);
+  return /[",\r\n]/.test(text) ? `"${text.split('"').join('""')}"` : text;
+}
+
+function csvForRows(
+  columns: string[],
+  rows: Record<string, unknown>[],
+): string {
+  const lines = [
+    columns.map(csvCell).join(","),
+    ...rows.map((row) =>
+      columns.map((column) => csvCell(row[column])).join(","),
+    ),
+  ];
+  return `${lines.join("\n")}\n`;
+}
+
+export class OwnerDataService {
+  public constructor(
+    private readonly database: Database.Database,
+    private readonly artifactDirectory: string,
+    private readonly clock: () => Date = () => new Date(),
+  ) {
+    database.exec(migration);
+  }
+
+  public export(ownerId: string, input: ExportDataInput): ExportArtifact {
+    const parsed = exportDataSchema.safeParse(input);
+    if (!parsed.success) throw validationError(parsed.error);
+    const createdAt = this.clock().toISOString();
+    const records = Object.fromEntries(
+      exportTables.map((table) => [
+        table,
+        this.database
+          .prepare(`SELECT * FROM ${table} WHERE owner_id = ? ORDER BY rowid`)
+          .all(ownerId),
+      ]),
+    );
+    const directory = resolve(this.artifactDirectory);
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    if (parsed.data.format === "csv") {
+      const artifactPath = join(
+        directory,
+        `love-export-${createdAt.replace(/:/g, "-")}`,
+      );
+      mkdirSync(artifactPath, { mode: 0o700 });
+      for (const table of exportTables) {
+        const columns = (
+          this.database.prepare(`PRAGMA table_info(${table})`).all() as Array<{
+            name: string;
+          }>
+        ).map(({ name }) => name);
+        writeFileSync(
+          join(artifactPath, `${table}.csv`),
+          csvForRows(columns, records[table] as Record<string, unknown>[]),
+          { encoding: "utf8", mode: 0o600 },
+        );
+      }
+      return {
+        format: "csv",
+        artifact_path: artifactPath,
+        created_at: createdAt,
+      };
+    }
+    const artifactPath = join(
+      directory,
+      `love-export-${createdAt.replace(/:/g, "-")}.json`,
+    );
+    writeFileSync(
+      artifactPath,
+      JSON.stringify({ schema_version: 1, exported_at: createdAt, records }),
+      { encoding: "utf8", mode: 0o600 },
+    );
+    return {
+      format: "json",
+      artifact_path: artifactPath,
+      created_at: createdAt,
+    };
+  }
+
+  public deleteAll(
+    ownerId: string,
+    input: DeleteAllDataInput,
+  ): DeleteAllDataReceipt {
+    const parsed = deleteAllDataSchema.safeParse(input);
+    if (!parsed.success) throw validationError(parsed.error);
+    return this.database
+      .transaction(() => {
+        const existing = this.database
+          .prepare(
+            "SELECT deleted_at FROM owner_deletion_receipts WHERE owner_id = ?",
+          )
+          .get(ownerId) as { deleted_at: string } | undefined;
+        if (existing) {
+          return {
+            deleted: true as const,
+            owner_id: ownerId,
+            deleted_at: existing.deleted_at,
+          };
+        }
+        const deletedAt = this.clock().toISOString();
+        for (const table of [
+          "invitations",
+          "invitation_worker_state",
+          "invitation_schedule_receipts",
+          "invitation_schedules",
+          "memory_receipts",
+          "saved_memories",
+          "session_draw_receipts",
+          "session_cards",
+          "conversation_sessions",
+          "favorites",
+          "card_draws",
+          "operation_receipts",
+        ]) {
+          this.database
+            .prepare(`DELETE FROM ${table} WHERE owner_id = ?`)
+            .run(ownerId);
+        }
+        this.database
+          .prepare("DELETE FROM cards WHERE owner_id = ? AND origin = 'custom'")
+          .run(ownerId);
+        this.database
+          .prepare(
+            "DELETE FROM decks WHERE owner_id = ? AND catalog_origin = 'custom'",
+          )
+          .run(ownerId);
+        this.database
+          .prepare(
+            "INSERT INTO owner_deletion_receipts (owner_id, deleted_at) VALUES (?, ?)",
+          )
+          .run(ownerId, deletedAt);
+        return {
+          deleted: true as const,
+          owner_id: ownerId,
+          deleted_at: deletedAt,
+        };
+      })
+      .immediate();
   }
 }
 

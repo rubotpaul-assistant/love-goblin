@@ -379,6 +379,29 @@ export const invitationListQuerySchema = z
 
 export type InvitationListQuery = z.input<typeof invitationListQuerySchema>;
 
+export const exportDataSchema = z
+  .object({ format: z.enum(["json", "csv"]) })
+  .strict();
+
+export const deleteAllDataSchema = z
+  .object({ confirmation: z.literal("DELETE_ALL_USER_DATA") })
+  .strict();
+
+export type ExportDataInput = z.infer<typeof exportDataSchema>;
+export type DeleteAllDataInput = z.infer<typeof deleteAllDataSchema>;
+
+export interface ExportArtifact {
+  format: "json" | "csv";
+  artifact_path: string;
+  created_at: string;
+}
+
+export interface DeleteAllDataReceipt {
+  deleted: true;
+  owner_id: string;
+  deleted_at: string;
+}
+
 export const createCardSchema = z
   .object({
     deck_id: z.string().trim().min(1),
