@@ -90,6 +90,102 @@ export const favoriteCardSchema = z
 
 export type FavoriteCardInput = z.infer<typeof favoriteCardSchema>;
 
+const offsetTimestamp = z
+  .string()
+  .refine(
+    (value) =>
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(
+        value,
+      ) && !Number.isNaN(Date.parse(value)),
+    "Effective time must be a valid offset-bearing timestamp",
+  );
+const ianaTimezone = z.string().refine((value) => {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: value });
+    return value.includes("/") || value === "UTC";
+  } catch {
+    return false;
+  }
+}, "Timezone must be a valid IANA timezone");
+
+export const createSessionSchema = z
+  .object({
+    effective_at: offsetTimestamp,
+    timezone: ianaTimezone,
+    participant_labels: z
+      .array(z.string().trim().min(1).max(120))
+      .max(20)
+      .default([]),
+    private_reflection: z.string().trim().max(10000).nullable().default(null),
+  })
+  .strict();
+
+export const updateSessionSchema = createSessionSchema
+  .pick({
+    effective_at: true,
+    timezone: true,
+    participant_labels: true,
+    private_reflection: true,
+  })
+  .partial()
+  .strict()
+  .refine(
+    (value) => Object.keys(value).length > 0,
+    "Patch must contain a field",
+  );
+
+export type CreateSessionInput = z.infer<typeof createSessionSchema>;
+
+export const sessionListQuerySchema = z
+  .object({
+    limit: z.number().int().min(1).max(100).default(50),
+    cursor: z.string().min(1).optional(),
+    status: z.enum(["active", "completed"]).optional(),
+  })
+  .strict();
+
+export type SessionListQuery = z.input<typeof sessionListQuerySchema>;
+
+export const addSessionCardSchema = z
+  .object({
+    draw_id: z.string().trim().min(1).optional(),
+    card_id: z.string().trim().min(1).optional(),
+    idempotency_key: z.string().trim().min(1).max(200),
+  })
+  .strict()
+  .refine((value) => Boolean(value.draw_id) !== Boolean(value.card_id), {
+    message: "Provide exactly one of draw_id or card_id",
+  });
+
+export type AddSessionCardInput = z.infer<typeof addSessionCardSchema>;
+
+export interface ConversationSession extends CreateSessionInput {
+  id: string;
+  owner_id: string;
+  status: "active" | "completed";
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SessionCard {
+  id: string;
+  owner_id: string;
+  session_id: string;
+  card_id: string;
+  draw_id: string | null;
+  card_snapshot: Card;
+  added_at: string;
+}
+
+export interface SharedSessionMaterials {
+  id: string;
+  effective_at: string;
+  timezone: string;
+  participant_labels: string[];
+  status: "active" | "completed";
+  cards: SessionCard[];
+}
+
 export const createCardSchema = z
   .object({
     deck_id: z.string().trim().min(1),

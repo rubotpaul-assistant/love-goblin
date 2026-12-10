@@ -6,7 +6,8 @@
 - [x] Owner-scoped card discovery enforces deck/context/depth/time/topic filters with deterministic cursor pagination.
 - [x] Persisted draws retain immutable snapshots, avoid the last 10 cards, explain exhaustion fallback, and support explicit skip transitions.
 - [x] Favorites use explicit set/unset writes with operation-scoped idempotency receipts and survive database restart.
-- [ ] Sessions, memories, reminders, export, and full deletion.
+- [x] Owner-scoped conversation sessions support validated lifecycle writes, deterministic filtered pagination, reusable current draws, immutable used-card snapshots, completion, sensitive reflection handling, cascades, retry-safe additions, and restart persistence.
+- [ ] Memories, reminders, export, and full deletion.
 - [ ] Functional UI, MCP transport/schema tests, and browser E2E tests.
 
 Quality evidence is recorded in each pull request. A fixture will not be presented as proof of Warmly connectivity.

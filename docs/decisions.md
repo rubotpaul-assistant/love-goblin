@@ -8,3 +8,6 @@
 - Order card lists by creation timestamp and opaque ID so pagination is deterministic. Treat every selected filter as a hard constraint; absent metadata never satisfies a requested value.
 - Persist card snapshots at draw time. Prefer cards outside the owner's last ten draws and, only when that set is exhausted, select the least recently drawn eligible card without relaxing filters.
 - Model favorites as explicit set/unset state, not toggles. Scope idempotency receipts by owner and operation so one caller key can safely identify different kinds of writes.
+- Keep conversation-session reflection on the private owner-scoped session record and omit it, together with owner identity, from shared-material projections.
+- Associate draws with one session and reuse its current `drawn` record until it is explicitly skipped or used. Snapshot a card again when it is added so later edits or archival cannot rewrite session history.
+- Delete session-owned draws and card links with the session while retaining independent decks and cards. Complete sessions with a one-way state transition and do not infer answers, memories, or Warmly behavior.
