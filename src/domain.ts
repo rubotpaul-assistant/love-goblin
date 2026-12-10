@@ -384,7 +384,10 @@ export const exportDataSchema = z
   .strict();
 
 export const deleteAllDataSchema = z
-  .object({ confirmation: z.literal("DELETE_ALL_USER_DATA") })
+  .object({
+    confirmation: z.literal("DELETE_ALL_USER_DATA"),
+    idempotency_key: z.string().trim().min(1).max(200),
+  })
   .strict();
 
 export type ExportDataInput = z.infer<typeof exportDataSchema>;

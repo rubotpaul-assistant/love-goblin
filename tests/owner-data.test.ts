@@ -54,6 +54,7 @@ describe("OwnerDataService", () => {
       () => new Date("2026-12-10T14:51:00Z"),
     );
     const result = service.export("owner-1", { format: "json" });
+    const secondResult = service.export("owner-2", { format: "json" });
     const artifact = JSON.parse(readFileSync(result.artifact_path, "utf8")) as {
       schema_version: number;
       records: { decks: Array<{ owner_id: string; id: string }> };
@@ -66,6 +67,14 @@ describe("OwnerDataService", () => {
     expect(artifact.records.decks).toEqual([
       expect.objectContaining({ owner_id: "owner-1", id: "deck-1" }),
     ]);
+    expect(secondResult.artifact_path).not.toBe(result.artifact_path);
+    expect(
+      JSON.parse(readFileSync(secondResult.artifact_path, "utf8")),
+    ).toMatchObject({
+      records: {
+        decks: [expect.objectContaining({ owner_id: "owner-2", id: "deck-2" })],
+      },
+    });
   });
 
   it("exports one private CSV file per entity with stable relationships", () => {
@@ -171,7 +180,10 @@ describe("OwnerDataService", () => {
       service.deleteAll("owner-1", { confirmation: "no" } as never),
     ).toThrow(/Invalid input/);
     expect(
-      service.deleteAll("owner-1", { confirmation: "DELETE_ALL_USER_DATA" }),
+      service.deleteAll("owner-1", {
+        confirmation: "DELETE_ALL_USER_DATA",
+        idempotency_key: "delete-1",
+      }),
     ).toEqual({
       deleted: true,
       owner_id: "owner-1",
@@ -212,10 +224,12 @@ describe("OwnerDataService", () => {
 
     const receipt = firstService.deleteAll("owner-1", {
       confirmation: "DELETE_ALL_USER_DATA",
+      idempotency_key: "delete-1",
     });
     expect(
       secondService.deleteAll("owner-1", {
         confirmation: "DELETE_ALL_USER_DATA",
+        idempotency_key: "delete-1",
       }),
     ).toEqual(receipt);
     first.close();
@@ -230,8 +244,29 @@ describe("OwnerDataService", () => {
     expect(
       reopenedService.deleteAll("owner-1", {
         confirmation: "DELETE_ALL_USER_DATA",
+        idempotency_key: "delete-1",
       }),
     ).toEqual(receipt);
+    expect(reopened.prepare("SELECT id FROM decks").all()).toEqual([]);
+    new DeckService(reopened, undefined, () => "new-private-deck").create(
+      "owner-1",
+      {
+        name: "New private data",
+        description: null,
+        catalog_origin: "custom",
+        access_scope: "private",
+      },
+    );
+    expect(
+      reopenedService.deleteAll("owner-1", {
+        confirmation: "DELETE_ALL_USER_DATA",
+        idempotency_key: "delete-2",
+      }),
+    ).toEqual({
+      deleted: true,
+      owner_id: "owner-1",
+      deleted_at: "2026-12-10T15:12:00.000Z",
+    });
     expect(reopened.prepare("SELECT id FROM decks").all()).toEqual([]);
     reopened.close();
   });

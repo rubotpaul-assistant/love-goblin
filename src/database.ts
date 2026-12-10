@@ -214,8 +214,10 @@ CREATE TABLE IF NOT EXISTS invitation_worker_state (
   last_evaluated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS owner_deletion_receipts (
-  owner_id TEXT PRIMARY KEY,
-  deleted_at TEXT NOT NULL
+  owner_id TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  deleted_at TEXT NOT NULL,
+  PRIMARY KEY (owner_id, idempotency_key)
 );
 `;
 
@@ -2025,21 +2027,21 @@ export class OwnerDataService {
     const parsed = exportDataSchema.safeParse(input);
     if (!parsed.success) throw validationError(parsed.error);
     const createdAt = this.clock().toISOString();
-    const records = Object.fromEntries(
-      exportTables.map((table) => [
-        table,
-        this.database
-          .prepare(`SELECT * FROM ${table} WHERE owner_id = ? ORDER BY rowid`)
-          .all(ownerId),
-      ]),
-    );
+    const records = this.database.transaction(() =>
+      Object.fromEntries(
+        exportTables.map((table) => [
+          table,
+          this.database
+            .prepare(`SELECT * FROM ${table} WHERE owner_id = ? ORDER BY rowid`)
+            .all(ownerId),
+        ]),
+      ),
+    )();
     const directory = resolve(this.artifactDirectory);
     mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const artifactName = `love-export-${createdAt.replace(/:/g, "-")}-${randomUUID()}`;
     if (parsed.data.format === "csv") {
-      const artifactPath = join(
-        directory,
-        `love-export-${createdAt.replace(/:/g, "-")}`,
-      );
+      const artifactPath = join(directory, artifactName);
       mkdirSync(artifactPath, { mode: 0o700 });
       for (const table of exportTables) {
         const columns = (
@@ -2059,10 +2061,7 @@ export class OwnerDataService {
         created_at: createdAt,
       };
     }
-    const artifactPath = join(
-      directory,
-      `love-export-${createdAt.replace(/:/g, "-")}.json`,
-    );
+    const artifactPath = join(directory, `${artifactName}.json`);
     writeFileSync(
       artifactPath,
       JSON.stringify({ schema_version: 1, exported_at: createdAt, records }),
@@ -2085,9 +2084,11 @@ export class OwnerDataService {
       .transaction(() => {
         const existing = this.database
           .prepare(
-            "SELECT deleted_at FROM owner_deletion_receipts WHERE owner_id = ?",
+            `SELECT deleted_at FROM owner_deletion_receipts
+             WHERE owner_id = ? AND idempotency_key = ?`,
           )
-          .get(ownerId) as { deleted_at: string } | undefined;
+          .get(ownerId, parsed.data.idempotency_key) as
+          { deleted_at: string } | undefined;
         if (existing) {
           return {
             deleted: true as const,
@@ -2124,9 +2125,10 @@ export class OwnerDataService {
           .run(ownerId);
         this.database
           .prepare(
-            "INSERT INTO owner_deletion_receipts (owner_id, deleted_at) VALUES (?, ?)",
+            `INSERT INTO owner_deletion_receipts
+             (owner_id, idempotency_key, deleted_at) VALUES (?, ?, ?)`,
           )
-          .run(ownerId, deletedAt);
+          .run(ownerId, parsed.data.idempotency_key, deletedAt);
         return {
           deleted: true as const,
           owner_id: ownerId,
