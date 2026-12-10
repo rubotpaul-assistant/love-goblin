@@ -11,3 +11,5 @@
 - Keep conversation-session reflection on the private owner-scoped session record and omit it, together with owner identity, from shared-material projections.
 - Associate draws with one session and reuse its current `drawn` record until it is explicitly skipped or used. Snapshot a card again when it is added so later edits or archival cannot rewrite session history.
 - Delete session-owned draws and card links with the session while retaining independent decks and cards. Complete sessions with a one-way state transition and do not infer answers, memories, or Warmly behavior.
+- Create saved memories only after explicit confirmation and require renewed confirmation when content, supplier, or sensitivity changes. Starting or completing a session never creates a memory implicitly.
+- Keep saved memories owner-scoped, optionally link them to an owned session, and cascade only session-linked memories when that session is deleted. Purge receipts containing deleted private content while retaining a content-free delete receipt for safe retry replay.

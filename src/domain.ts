@@ -206,6 +206,80 @@ export interface SharedSessionMaterials {
   >;
 }
 
+export const memorySensitivities = ["private", "sensitive"] as const;
+
+export const saveMemorySchema = z
+  .object({
+    idempotency_key: z.string().trim().min(1).max(200),
+    session_id: z.string().trim().min(1).nullable().default(null),
+    subject_label: z.string().trim().min(1).max(120).nullable().default(null),
+    supplied_by_label: z
+      .string()
+      .trim()
+      .min(1)
+      .max(120)
+      .nullable()
+      .default(null),
+    content: z.string().trim().min(1).max(10000),
+    sensitivity: z.enum(memorySensitivities),
+    consent_note: z.string().trim().max(2000).nullable().default(null),
+    confirmed: z.literal(true),
+  })
+  .strict();
+
+export const updateMemorySchema = z
+  .object({
+    idempotency_key: z.string().trim().min(1).max(200),
+    session_id: z.string().trim().min(1).nullable().optional(),
+    subject_label: z.string().trim().min(1).max(120).nullable().optional(),
+    supplied_by_label: z.string().trim().min(1).max(120).nullable().optional(),
+    content: z.string().trim().min(1).max(10000).optional(),
+    sensitivity: z.enum(memorySensitivities).optional(),
+    consent_note: z.string().trim().max(2000).nullable().optional(),
+    confirmed: z.literal(true).optional(),
+  })
+  .strict()
+  .refine(
+    (value) => Object.values(value).every((field) => field !== undefined),
+    "Patch fields cannot be undefined",
+  )
+  .refine(
+    (value) =>
+      Object.keys(value).some(
+        (field) => field !== "confirmed" && field !== "idempotency_key",
+      ),
+    "Patch must contain a memory field",
+  );
+
+export const deleteMemorySchema = z
+  .object({ idempotency_key: z.string().trim().min(1).max(200) })
+  .strict();
+
+export type SaveMemoryInput = z.infer<typeof saveMemorySchema>;
+
+export const listMemoriesSchema = z
+  .object({
+    session_id: z.string().trim().min(1).optional(),
+    subject_label: z.string().trim().min(1).max(120).optional(),
+    limit: z.number().int().min(1).max(100).default(50),
+    cursor: z.string().min(1).optional(),
+  })
+  .strict();
+
+export interface SavedMemory {
+  id: string;
+  owner_id: string;
+  session_id: string | null;
+  subject_label: string | null;
+  supplied_by_label: string | null;
+  content: string;
+  sensitivity: (typeof memorySensitivities)[number];
+  consent_note: string | null;
+  confirmed_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export const createCardSchema = z
   .object({
     deck_id: z.string().trim().min(1),
