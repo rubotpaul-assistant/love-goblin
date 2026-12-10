@@ -7,7 +7,8 @@
 - [x] Persisted draws retain immutable snapshots, avoid the last 10 cards, explain exhaustion fallback, and support explicit skip transitions.
 - [x] Favorites use explicit set/unset writes with operation-scoped idempotency receipts and survive database restart.
 - [x] Owner-scoped conversation sessions support validated lifecycle writes, deterministic filtered pagination, reusable current draws, immutable used-card snapshots, completion, sensitive reflection handling, cascades, retry-safe additions, and restart persistence.
-- [ ] Memories, reminders, export, and full deletion.
+- [x] Confirmed saved memories support owner-scoped lifecycle writes, deterministic session/subject filtering, renewed confirmation for sensitive edits, cascade cleanup, operation-scoped retry receipts, concurrent replay, and restart persistence.
+- [ ] Reminders, export, and full deletion.
 - [ ] Functional UI, MCP transport/schema tests, and browser E2E tests.
 
 Quality evidence is recorded in each pull request. A fixture will not be presented as proof of Warmly connectivity.

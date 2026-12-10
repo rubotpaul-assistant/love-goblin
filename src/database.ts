@@ -27,6 +27,11 @@ import {
   AddSessionCardInput,
   SessionCard,
   SharedSessionMaterials,
+  SavedMemory,
+  listMemoriesSchema,
+  saveMemorySchema,
+  updateMemorySchema,
+  deleteMemorySchema,
 } from "./domain";
 
 const migration = `
@@ -125,6 +130,31 @@ CREATE TABLE IF NOT EXISTS session_draw_receipts (
   request_payload TEXT NOT NULL,
   response_payload TEXT NOT NULL,
   PRIMARY KEY (owner_id, session_id, idempotency_key)
+);
+CREATE TABLE IF NOT EXISTS saved_memories (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  session_id TEXT,
+  subject_label TEXT,
+  supplied_by_label TEXT,
+  content TEXT NOT NULL,
+  sensitivity TEXT NOT NULL CHECK (sensitivity IN ('private', 'sensitive')),
+  consent_note TEXT,
+  confirmed_at TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY (session_id) REFERENCES conversation_sessions(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS memories_owner_id_id ON saved_memories(owner_id, id);
+CREATE TABLE IF NOT EXISTS memory_receipts (
+  owner_id TEXT NOT NULL,
+  operation TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  memory_id TEXT,
+  request_hash TEXT NOT NULL,
+  response_payload TEXT NOT NULL,
+  PRIMARY KEY (owner_id, operation, idempotency_key),
+  FOREIGN KEY (memory_id) REFERENCES saved_memories(id) ON DELETE CASCADE
 );
 `;
 
@@ -1147,6 +1177,272 @@ export class ConversationSessionService {
     });
     transaction.immediate();
     return { id, deleted: true };
+  }
+}
+
+export class SavedMemoryService {
+  public constructor(
+    private readonly database: Database.Database,
+    private readonly now: () => Date = () => new Date(),
+    private readonly makeId: () => string = randomUUID,
+  ) {
+    database.pragma("foreign_keys = ON");
+    database.exec(migration);
+  }
+
+  public create(ownerId: string, input: unknown): SavedMemory {
+    const parsed = saveMemorySchema.safeParse(input);
+    if (!parsed.success) throw validationError(parsed.error);
+    const payload = JSON.stringify(parsed.data);
+    const replay = this.replay<SavedMemory>(
+      ownerId,
+      "create_memory",
+      parsed.data.idempotency_key,
+      payload,
+    );
+    if (replay) return replay;
+    if (parsed.data.session_id)
+      this.requireOwnedSession(ownerId, parsed.data.session_id);
+    const timestamp = this.now().toISOString();
+    const memory: SavedMemory = {
+      id: this.makeId(),
+      owner_id: ownerId,
+      session_id: parsed.data.session_id,
+      subject_label: parsed.data.subject_label,
+      supplied_by_label: parsed.data.supplied_by_label,
+      content: parsed.data.content,
+      sensitivity: parsed.data.sensitivity,
+      consent_note: parsed.data.consent_note,
+      confirmed_at: timestamp,
+      created_at: timestamp,
+      updated_at: timestamp,
+    };
+    const create = this.database.transaction(() => {
+      this.database
+        .prepare(
+          `INSERT INTO saved_memories
+         (id, owner_id, session_id, subject_label, supplied_by_label, content,
+          sensitivity, consent_note, confirmed_at, created_at, updated_at)
+         VALUES (@id, @owner_id, @session_id, @subject_label, @supplied_by_label,
+          @content, @sensitivity, @consent_note, @confirmed_at, @created_at, @updated_at)`,
+        )
+        .run(memory);
+      this.record(
+        ownerId,
+        "create_memory",
+        parsed.data.idempotency_key,
+        memory.id,
+        payload,
+        memory,
+      );
+    });
+    create.immediate();
+    return memory;
+  }
+
+  public get(ownerId: string, id: string): SavedMemory {
+    const memory = this.database
+      .prepare("SELECT * FROM saved_memories WHERE owner_id = ? AND id = ?")
+      .get(ownerId, id) as SavedMemory | undefined;
+    if (!memory) throw new DomainError("NOT_FOUND", "Saved memory not found");
+    return memory;
+  }
+
+  public list(
+    ownerId: string,
+    query: unknown = {},
+  ): { items: SavedMemory[]; next_cursor: string | null } {
+    const parsed = listMemoriesSchema.safeParse(query);
+    if (!parsed.success) throw validationError(parsed.error);
+    const cursor = parsed.data.cursor
+      ? decodeCursor(parsed.data.cursor)
+      : undefined;
+    const rows = this.database
+      .prepare(
+        `SELECT * FROM saved_memories
+         WHERE owner_id = @owner_id
+           AND (@session_id IS NULL OR session_id = @session_id)
+           AND (@subject_label IS NULL OR subject_label = @subject_label)
+           AND (@cursor_created_at IS NULL OR created_at > @cursor_created_at
+             OR (created_at = @cursor_created_at AND id > @cursor_id))
+         ORDER BY created_at, id LIMIT @fetch_limit`,
+      )
+      .all({
+        owner_id: ownerId,
+        session_id: parsed.data.session_id ?? null,
+        subject_label: parsed.data.subject_label ?? null,
+        cursor_created_at: cursor?.created_at ?? null,
+        cursor_id: cursor?.id ?? null,
+        fetch_limit: parsed.data.limit + 1,
+      }) as SavedMemory[];
+    const hasMore = rows.length > parsed.data.limit;
+    const items = rows.slice(0, parsed.data.limit);
+    const last = items[items.length - 1];
+    return {
+      items,
+      next_cursor:
+        hasMore && last
+          ? encodeCursor({ created_at: last.created_at, id: last.id })
+          : null,
+    };
+  }
+
+  public update(ownerId: string, id: string, patch: unknown): SavedMemory {
+    const parsed = updateMemorySchema.safeParse(patch);
+    if (!parsed.success) throw validationError(parsed.error);
+    const payload = JSON.stringify({ id, ...parsed.data });
+    const replay = this.replay<SavedMemory>(
+      ownerId,
+      "update_memory",
+      parsed.data.idempotency_key,
+      payload,
+    );
+    if (replay) return replay;
+    const existing = this.get(ownerId, id);
+    if (parsed.data.session_id)
+      this.requireOwnedSession(ownerId, parsed.data.session_id);
+    const confirmationRequired = [
+      "content",
+      "supplied_by_label",
+      "sensitivity",
+    ].some((field) => field in parsed.data);
+    if (confirmationRequired && parsed.data.confirmed !== true)
+      throw new DomainError(
+        "VALIDATION_ERROR",
+        "Content, supplier, or sensitivity changes require confirmed: true",
+        "confirmed",
+      );
+    const timestamp = this.now().toISOString();
+    const next: SavedMemory = {
+      ...existing,
+      ...parsed.data,
+      confirmed_at: confirmationRequired ? timestamp : existing.confirmed_at,
+      updated_at: timestamp,
+    };
+    delete (
+      next as SavedMemory & { confirmed?: true; idempotency_key?: string }
+    ).confirmed;
+    delete (next as SavedMemory & { idempotency_key?: string }).idempotency_key;
+    const update = this.database.transaction(() => {
+      this.database
+        .prepare(
+          `UPDATE saved_memories SET session_id = @session_id,
+         subject_label = @subject_label, supplied_by_label = @supplied_by_label,
+         content = @content, sensitivity = @sensitivity, consent_note = @consent_note,
+         confirmed_at = @confirmed_at, updated_at = @updated_at
+         WHERE owner_id = @owner_id AND id = @id`,
+        )
+        .run(next);
+      this.record(
+        ownerId,
+        "update_memory",
+        parsed.data.idempotency_key,
+        id,
+        payload,
+        next,
+      );
+    });
+    update.immediate();
+    return next;
+  }
+
+  public delete(
+    ownerId: string,
+    id: string,
+    input: unknown,
+  ): { id: string; deleted: true } {
+    const parsed = deleteMemorySchema.safeParse(input);
+    if (!parsed.success) throw validationError(parsed.error);
+    const payload = JSON.stringify({ id, ...parsed.data });
+    const replay = this.replay<{ id: string; deleted: true }>(
+      ownerId,
+      "delete_memory",
+      parsed.data.idempotency_key,
+      payload,
+    );
+    if (replay) return replay;
+    const response = { id, deleted: true as const };
+    const remove = this.database.transaction(() => {
+      this.get(ownerId, id);
+      this.database
+        .prepare("DELETE FROM saved_memories WHERE owner_id = ? AND id = ?")
+        .run(ownerId, id);
+      this.database
+        .prepare(
+          "DELETE FROM memory_receipts WHERE owner_id = ? AND memory_id = ?",
+        )
+        .run(ownerId, id);
+      this.record(
+        ownerId,
+        "delete_memory",
+        parsed.data.idempotency_key,
+        null,
+        payload,
+        response,
+      );
+    });
+    remove.immediate();
+    return response;
+  }
+
+  private replay<T>(
+    ownerId: string,
+    operation: string,
+    key: string,
+    payload: string,
+  ): T | undefined {
+    const receipt = this.database
+      .prepare(
+        `SELECT request_hash, response_payload FROM memory_receipts
+         WHERE owner_id = ? AND operation = ? AND idempotency_key = ?`,
+      )
+      .get(ownerId, operation, key) as
+      { request_hash: string; response_payload: string } | undefined;
+    if (!receipt) return undefined;
+    if (
+      receipt.request_hash !==
+      createHash("sha256").update(payload).digest("hex")
+    )
+      throw new DomainError(
+        "CONFLICT",
+        "Idempotency key was already used with a different request",
+        "idempotency_key",
+      );
+    return JSON.parse(receipt.response_payload) as T;
+  }
+
+  private record(
+    ownerId: string,
+    operation: string,
+    key: string,
+    memoryId: string | null,
+    payload: string,
+    response: unknown,
+  ): void {
+    this.database
+      .prepare(
+        `INSERT INTO memory_receipts
+         (owner_id, operation, idempotency_key, memory_id, request_hash, response_payload)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        ownerId,
+        operation,
+        key,
+        memoryId,
+        createHash("sha256").update(payload).digest("hex"),
+        JSON.stringify(response),
+      );
+  }
+
+  private requireOwnedSession(ownerId: string, id: string): void {
+    const session = this.database
+      .prepare(
+        "SELECT 1 FROM conversation_sessions WHERE owner_id = ? AND id = ?",
+      )
+      .get(ownerId, id);
+    if (!session)
+      throw new DomainError("NOT_FOUND", "Conversation session not found");
   }
 }
 
