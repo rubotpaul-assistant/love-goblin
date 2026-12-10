@@ -1730,28 +1730,32 @@ export class InvitationScheduleService {
         const schedules = this.listAllEnabled(ownerId);
         const created: Invitation[] = [];
         for (const schedule of schedules) {
-          const occurrence = this.findOccurrence(schedule, from, through);
-          if (!occurrence || this.isQuiet(schedule, occurrence.localTime))
-            continue;
-          const invitation: Invitation = {
-            id: this.makeId(),
-            owner_id: ownerId,
-            schedule_id: schedule.id,
-            local_date: occurrence.localDate,
-            scheduled_local_time: schedule.local_time,
-            scheduled_at: occurrence.instant.toISOString(),
-            created_at: this.now().toISOString(),
-          };
-          const result = this.database
-            .prepare(
-              `INSERT OR IGNORE INTO invitations
+          for (const occurrence of this.findOccurrences(
+            schedule,
+            from,
+            through,
+          )) {
+            if (this.isQuiet(schedule, occurrence.localTime)) continue;
+            const invitation: Invitation = {
+              id: this.makeId(),
+              owner_id: ownerId,
+              schedule_id: schedule.id,
+              local_date: occurrence.localDate,
+              scheduled_local_time: schedule.local_time,
+              scheduled_at: occurrence.instant.toISOString(),
+              created_at: this.now().toISOString(),
+            };
+            const result = this.database
+              .prepare(
+                `INSERT OR IGNORE INTO invitations
                (id, owner_id, schedule_id, local_date, scheduled_local_time,
                 scheduled_at, created_at)
                VALUES (@id, @owner_id, @schedule_id, @local_date,
                 @scheduled_local_time, @scheduled_at, @created_at)`,
-            )
-            .run(invitation);
-          if (result.changes === 1) created.push(invitation);
+              )
+              .run(invitation);
+            if (result.changes === 1) created.push(invitation);
+          }
         }
         return created;
       })
@@ -1829,7 +1833,8 @@ export class InvitationScheduleService {
     const schedules = this.listAllEnabled(ownerId);
     const created: Invitation[] = [];
     for (const schedule of schedules) {
-      const occurrence = this.findOccurrence(schedule, from, through, true);
+      const occurrences = this.findOccurrences(schedule, from, through);
+      const occurrence = occurrences[occurrences.length - 1];
       if (!occurrence || this.isQuiet(schedule, occurrence.localTime)) continue;
       const invitation: Invitation = {
         id: this.makeId(),
@@ -1854,12 +1859,11 @@ export class InvitationScheduleService {
     return created;
   }
 
-  private findOccurrence(
+  private findOccurrences(
     schedule: InvitationSchedule,
     from: Date,
     through: Date,
-    newest = false,
-  ): { instant: Date; localDate: string; localTime: string } | undefined {
+  ): { instant: Date; localDate: string; localTime: string }[] {
     const formatter = new Intl.DateTimeFormat("en-CA", {
       timeZone: schedule.timezone,
       year: "numeric",
@@ -1876,8 +1880,7 @@ export class InvitationScheduleService {
       : from.getTime();
     const lowerBound = Math.max(from.getTime(), enabledAt);
     const start = Math.ceil(lowerBound / 60_000) * 60_000;
-    let found:
-      { instant: Date; localDate: string; localTime: string } | undefined;
+    const found: { instant: Date; localDate: string; localTime: string }[] = [];
     for (let time = start; time < through.getTime(); time += 60_000) {
       const instant = new Date(time);
       const parts = Object.fromEntries(
@@ -1888,12 +1891,11 @@ export class InvitationScheduleService {
         localTime === schedule.local_time &&
         schedule.days_of_week.includes(weekdays.indexOf(parts.weekday))
       ) {
-        found = {
+        found.push({
           instant,
           localDate: `${parts.year}-${parts.month}-${parts.day}`,
           localTime,
-        };
-        if (!newest) return found;
+        });
       }
     }
     return found;

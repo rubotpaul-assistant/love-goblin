@@ -250,6 +250,10 @@ describe("InvitationScheduleService lifecycle", () => {
       new Database(":memory:"),
       () => new Date("2026-03-08T08:00:00.000Z"),
     );
+    const spanningSpring = new InvitationScheduleService(
+      new Database(":memory:"),
+      () => new Date("2026-03-08T05:00:00.000Z"),
+    );
     spring.create("owner-1", {
       idempotency_key: "missing",
       days_of_week: [0],
@@ -263,6 +267,22 @@ describe("InvitationScheduleService lifecycle", () => {
         new Date("2026-03-08T12:00:00.000Z"),
       ),
     ).toEqual([]);
+
+    spanningSpring.create("owner-1", {
+      idempotency_key: "two-days",
+      days_of_week: [0, 1],
+      local_time: "01:30",
+      timezone: "America/New_York",
+    });
+    expect(
+      spanningSpring
+        .generate(
+          "owner-1",
+          new Date("2026-03-08T06:00:00.000Z"),
+          new Date("2026-03-09T06:00:00.000Z"),
+        )
+        .map(({ scheduled_at }) => scheduled_at),
+    ).toEqual(["2026-03-08T06:30:00.000Z", "2026-03-09T05:30:00.000Z"]);
   });
 
   it("uses exact minute boundaries and evaluates every schedule page", () => {
