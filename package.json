@@ -10,6 +10,7 @@
   "scripts": {
     "build": "tsc",
     "start": "node dist/cli.js",
+    "mcp": "node dist/mcp-cli.js",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",

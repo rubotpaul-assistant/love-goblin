@@ -47,6 +47,16 @@ export const updateDeckSchema = z
 export type CreateDeckInput = z.infer<typeof createDeckSchema>;
 export type UpdateDeckInput = z.infer<typeof updateDeckSchema>;
 
+export const deckListQuerySchema = z
+  .object({
+    limit: z.number().int().min(1).max(100).default(50),
+    cursor: z.string().min(1).optional(),
+    catalog_origin: z.enum(catalogOrigins).default("custom"),
+  })
+  .strict();
+
+export type DeckListQuery = z.input<typeof deckListQuerySchema>;
+
 const metadataValue = z.string().trim().min(1).max(120);
 
 export const cardListQuerySchema = z
@@ -481,7 +491,11 @@ export interface Favorite {
 export class DomainError extends Error {
   public constructor(
     public readonly code:
-      "VALIDATION_ERROR" | "NOT_FOUND" | "CONFLICT" | "NO_MATCH",
+      | "VALIDATION_ERROR"
+      | "NOT_FOUND"
+      | "CONFLICT"
+      | "NO_MATCH"
+      | "INTEGRATION_UNAVAILABLE",
     message: string,
     public readonly field: string | null = null,
   ) {

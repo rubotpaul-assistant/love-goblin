@@ -43,6 +43,9 @@ Expected output:
 Hello from love-goblin!
 ```
 
+The stdio MCP server and its complete tool reference are documented in
+[`docs/mcp.md`](docs/mcp.md).
+
 ## Development
 
 ### Local data exports and deletion

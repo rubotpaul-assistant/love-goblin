@@ -11,6 +11,7 @@
 - [x] Local invitation schedules support owner-scoped lifecycle writes, deterministic pagination, quiet hours, DST-safe unique occurrences, persisted restart catch-up, concurrent-worker deduplication, and a local inbox without implicit sessions or participant contact.
 - [x] Owner-scoped JSON and CSV exports create private local artifacts with stable relationships; exact-confirmation full deletion is transactional, retry-safe, restart-safe, and preserves read-only catalog records.
 - [ ] Reminders.
-- [ ] Functional UI, MCP transport/schema tests, and browser E2E tests.
+- [x] Official-SDK stdio MCP transport exposes the implemented local domain surface with explicit schemas, annotations, structured envelopes, local owner identity, and representative discovery/read/write/error/destructive parity tests.
+- [ ] Functional UI and browser E2E tests.
 
 Quality evidence is recorded in each pull request. A fixture will not be presented as proof of Warmly connectivity.
