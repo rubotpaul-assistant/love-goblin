@@ -2,10 +2,20 @@ import Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import {
   Card,
+  CardDraw,
+  cardListQuerySchema,
+  CardListQuery,
   createCardSchema,
   createDeckSchema,
   Deck,
   DomainError,
+  drawCardSchema,
+  DrawCardInput,
+  Favorite,
+  favoriteCardSchema,
+  FavoriteCardInput,
+  skipCardSchema,
+  SkipCardInput,
   updateDeckSchema,
   updateCardSchema,
 } from "./domain";
@@ -39,6 +49,35 @@ CREATE TABLE IF NOT EXISTS cards (
   FOREIGN KEY (deck_id) REFERENCES decks(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS cards_owner_id_deck_id ON cards(owner_id, deck_id);
+CREATE TABLE IF NOT EXISTS card_draws (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  card_id TEXT NOT NULL,
+  card_snapshot TEXT NOT NULL,
+  drawn_at TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('drawn', 'skipped', 'used')),
+  session_id TEXT,
+  idempotency_key TEXT NOT NULL,
+  request_payload TEXT NOT NULL,
+  UNIQUE (owner_id, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS card_draws_owner_history
+  ON card_draws(owner_id, drawn_at DESC, id DESC);
+CREATE TABLE IF NOT EXISTS favorites (
+  owner_id TEXT NOT NULL,
+  card_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (owner_id, card_id),
+  FOREIGN KEY (card_id) REFERENCES cards(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS operation_receipts (
+  owner_id TEXT NOT NULL,
+  operation TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  request_payload TEXT NOT NULL,
+  PRIMARY KEY (owner_id, operation, idempotency_key)
+);
 `;
 
 type DeckRow = Omit<Deck, "archived"> & { archived: 0 | 1 };
@@ -46,6 +85,11 @@ type CardRow = Omit<Card, "active" | "topics" | "relationship_contexts"> & {
   active: 0 | 1;
   topics: string;
   relationship_contexts: string;
+};
+type CardDrawRow = Omit<CardDraw, "card_snapshot"> & {
+  card_snapshot: string;
+  idempotency_key: string;
+  request_payload: string;
 };
 
 function deckFromRow(row: DeckRow): Deck {
@@ -61,12 +105,59 @@ function cardFromRow(row: CardRow): Card {
   };
 }
 
+function drawFromRow(row: CardDrawRow): CardDraw {
+  return {
+    id: row.id,
+    owner_id: row.owner_id,
+    card_id: row.card_id,
+    card_snapshot: JSON.parse(row.card_snapshot) as Card,
+    drawn_at: row.drawn_at,
+    status: row.status,
+    session_id: row.session_id,
+  };
+}
+
 function validationError(error: {
   issues: { path: PropertyKey[]; message: string }[];
 }): DomainError {
   const issue = error.issues[0]!;
   const field = issue.path.length === 0 ? null : String(issue.path[0]);
   return new DomainError("VALIDATION_ERROR", issue.message, field);
+}
+
+interface CardCursor {
+  created_at: string;
+  id: string;
+}
+
+function encodeCursor(card: Card): string {
+  return Buffer.from(
+    JSON.stringify({ created_at: card.created_at, id: card.id }),
+  ).toString("base64url");
+}
+
+function decodeCursor(value: string): CardCursor {
+  try {
+    const decoded: unknown = JSON.parse(
+      Buffer.from(value, "base64url").toString("utf8"),
+    );
+    if (
+      typeof decoded !== "object" ||
+      decoded === null ||
+      Object.keys(decoded).length !== 2 ||
+      !("created_at" in decoded) ||
+      !("id" in decoded) ||
+      typeof decoded.created_at !== "string" ||
+      typeof decoded.id !== "string" ||
+      decoded.created_at.length === 0 ||
+      decoded.id.length === 0
+    ) {
+      throw new Error("Invalid cursor payload");
+    }
+    return { created_at: decoded.created_at, id: decoded.id };
+  } catch {
+    throw new DomainError("VALIDATION_ERROR", "Cursor is malformed", "cursor");
+  }
 }
 
 export class DeckService {
@@ -156,6 +247,7 @@ export class CardService {
     private readonly database: Database.Database,
     private readonly now: () => Date = () => new Date(),
     private readonly makeId: () => string = randomUUID,
+    private readonly random: () => number = Math.random,
   ) {
     database.pragma("foreign_keys = ON");
     database.exec(migration);
@@ -201,6 +293,282 @@ export class CardService {
       .get(ownerId, id) as CardRow | undefined;
     if (!row) throw new DomainError("NOT_FOUND", "Card not found");
     return cardFromRow(row);
+  }
+
+  public list(
+    ownerId: string,
+    input: CardListQuery,
+  ): { items: Card[]; next_cursor: string | null } {
+    const parsed = cardListQuerySchema.safeParse(input);
+    if (!parsed.success) throw validationError(parsed.error);
+    const cursor = parsed.data.cursor
+      ? decodeCursor(parsed.data.cursor)
+      : undefined;
+    const rows = this.database
+      .prepare(
+        `SELECT cards.* FROM cards
+         INNER JOIN decks ON decks.id = cards.deck_id AND decks.owner_id = cards.owner_id
+         WHERE cards.owner_id = ? AND cards.active = 1 AND decks.archived = 0
+         ORDER BY cards.created_at ASC, cards.id ASC`,
+      )
+      .all(ownerId) as CardRow[];
+    const filtered = rows.map(cardFromRow).filter((card) => {
+      const query = parsed.data;
+      if (query.deck_id && card.deck_id !== query.deck_id) return false;
+      if (query.depth && card.depth !== query.depth) return false;
+      if (
+        query.relationship_context &&
+        !card.relationship_contexts.includes(query.relationship_context)
+      )
+        return false;
+      if (
+        query.max_estimated_minutes !== undefined &&
+        card.estimated_minutes > query.max_estimated_minutes
+      )
+        return false;
+      if (!query.include_topics.every((topic) => card.topics.includes(topic)))
+        return false;
+      if (query.exclude_topics.some((topic) => card.topics.includes(topic)))
+        return false;
+      if (!cursor) return true;
+      return (
+        card.created_at > cursor.created_at ||
+        (card.created_at === cursor.created_at && card.id > cursor.id)
+      );
+    });
+    const items = filtered.slice(0, parsed.data.limit);
+    return {
+      items,
+      next_cursor:
+        filtered.length > parsed.data.limit
+          ? encodeCursor(items[items.length - 1]!)
+          : null,
+    };
+  }
+
+  public draw(
+    ownerId: string,
+    input: DrawCardInput,
+  ): { draw: CardDraw; exhaustion_explanation: string | null } {
+    const parsed = drawCardSchema.safeParse(input);
+    if (!parsed.success) throw validationError(parsed.error);
+    const transaction = this.database.transaction(() => {
+      const requestPayload = JSON.stringify(parsed.data);
+      const replay = this.database
+        .prepare(
+          "SELECT * FROM card_draws WHERE owner_id = ? AND idempotency_key = ?",
+        )
+        .get(ownerId, parsed.data.idempotency_key) as CardDrawRow | undefined;
+      if (replay) {
+        if (replay.request_payload !== requestPayload)
+          throw new DomainError(
+            "CONFLICT",
+            "Idempotency key was already used with different draw filters",
+            "idempotency_key",
+          );
+        return { draw: drawFromRow(replay), exhaustion_explanation: null };
+      }
+
+      const eligible: Card[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = this.list(ownerId, {
+          deck_id: parsed.data.deck_id,
+          relationship_context: parsed.data.relationship_context,
+          depth: parsed.data.depth,
+          max_estimated_minutes: parsed.data.max_estimated_minutes,
+          include_topics: parsed.data.include_topics,
+          exclude_topics: parsed.data.exclude_topics,
+          limit: 100,
+          cursor,
+        });
+        eligible.push(...page.items);
+        cursor = page.next_cursor ?? undefined;
+      } while (cursor);
+      if (eligible.length === 0)
+        throw new DomainError(
+          "NO_MATCH",
+          "No card matches every selected filter",
+        );
+
+      const history = this.database
+        .prepare(
+          `SELECT card_id, drawn_at, id FROM card_draws
+         WHERE owner_id = ? ORDER BY drawn_at DESC, id DESC`,
+        )
+        .all(ownerId) as { card_id: string; drawn_at: string; id: string }[];
+      const recent = new Set(history.slice(0, 10).map((row) => row.card_id));
+      const notRecent = eligible.filter((card) => !recent.has(card.id));
+      let selected =
+        notRecent.length > 0
+          ? notRecent[Math.floor(this.random() * notRecent.length)]
+          : undefined;
+      let exhaustionExplanation: string | null = null;
+      if (!selected) {
+        const lastDrawn = new Map<string, number>();
+        history.forEach((row, index) => {
+          if (!lastDrawn.has(row.card_id)) lastDrawn.set(row.card_id, index);
+        });
+        selected = [...eligible].sort(
+          (left, right) =>
+            (lastDrawn.get(right.id) ?? Number.MAX_SAFE_INTEGER) -
+              (lastDrawn.get(left.id) ?? Number.MAX_SAFE_INTEGER) ||
+            left.id.localeCompare(right.id),
+        )[0]!;
+        exhaustionExplanation =
+          "Every eligible card appeared in recent draws; returning the least recently drawn card.";
+      }
+
+      const draw: CardDraw = {
+        id: this.makeId(),
+        owner_id: ownerId,
+        card_id: selected.id,
+        card_snapshot: selected,
+        drawn_at: this.now().toISOString(),
+        status: "drawn",
+        session_id: null,
+      };
+      this.database
+        .prepare(
+          `INSERT INTO card_draws
+         (id, owner_id, card_id, card_snapshot, drawn_at, status, session_id, idempotency_key, request_payload)
+         VALUES (@id, @owner_id, @card_id, @card_snapshot, @drawn_at, @status, @session_id, @idempotency_key, @request_payload)`,
+        )
+        .run({
+          ...draw,
+          card_snapshot: JSON.stringify(draw.card_snapshot),
+          idempotency_key: parsed.data.idempotency_key,
+          request_payload: requestPayload,
+        });
+      return { draw, exhaustion_explanation: exhaustionExplanation };
+    });
+    return transaction.immediate();
+  }
+
+  public getDraw(ownerId: string, id: string): CardDraw {
+    const row = this.database
+      .prepare("SELECT * FROM card_draws WHERE owner_id = ? AND id = ?")
+      .get(ownerId, id) as CardDrawRow | undefined;
+    if (!row) throw new DomainError("NOT_FOUND", "Card draw not found");
+    return drawFromRow(row);
+  }
+
+  public skip(ownerId: string, input: SkipCardInput): CardDraw {
+    const parsed = skipCardSchema.safeParse(input);
+    if (!parsed.success) throw validationError(parsed.error);
+    const payload = JSON.stringify({ draw_id: parsed.data.draw_id });
+    const transaction = this.database.transaction(() => {
+      const receipt = this.database
+        .prepare(
+          `SELECT request_payload FROM operation_receipts
+           WHERE owner_id = ? AND operation = 'skip_card' AND idempotency_key = ?`,
+        )
+        .get(ownerId, parsed.data.idempotency_key) as
+        { request_payload: string } | undefined;
+      if (receipt) {
+        if (receipt.request_payload !== payload)
+          throw new DomainError(
+            "CONFLICT",
+            "Idempotency key was already used for a different draw",
+            "idempotency_key",
+          );
+        return this.getDraw(ownerId, parsed.data.draw_id);
+      }
+      const draw = this.getDraw(ownerId, parsed.data.draw_id);
+      if (draw.status !== "drawn")
+        throw new DomainError(
+          "CONFLICT",
+          "Only an unhandled draw can be skipped",
+        );
+      this.database
+        .prepare(
+          "UPDATE card_draws SET status = 'skipped' WHERE owner_id = ? AND id = ?",
+        )
+        .run(ownerId, draw.id);
+      this.database
+        .prepare(
+          `INSERT INTO operation_receipts
+           (owner_id, operation, idempotency_key, request_payload)
+           VALUES (?, 'skip_card', ?, ?)`,
+        )
+        .run(ownerId, parsed.data.idempotency_key, payload);
+      return { ...draw, status: "skipped" as const };
+    });
+    return transaction.immediate();
+  }
+
+  public setFavorite(
+    ownerId: string,
+    input: FavoriteCardInput,
+  ): { card_id: string; favorite: boolean; replayed: boolean } {
+    const parsed = favoriteCardSchema.safeParse(input);
+    if (!parsed.success) throw validationError(parsed.error);
+    const payload = JSON.stringify({
+      card_id: parsed.data.card_id,
+      favorite: parsed.data.favorite,
+    });
+    const transaction = this.database.transaction(() => {
+      const receipt = this.database
+        .prepare(
+          `SELECT request_payload FROM operation_receipts
+           WHERE owner_id = ? AND operation = 'favorite_card' AND idempotency_key = ?`,
+        )
+        .get(ownerId, parsed.data.idempotency_key) as
+        { request_payload: string } | undefined;
+      if (receipt) {
+        if (receipt.request_payload !== payload)
+          throw new DomainError(
+            "CONFLICT",
+            "Idempotency key was already used with a different favorite request",
+            "idempotency_key",
+          );
+        return {
+          card_id: parsed.data.card_id,
+          favorite: parsed.data.favorite,
+          replayed: true,
+        };
+      }
+      this.get(ownerId, parsed.data.card_id);
+      const timestamp = this.now().toISOString();
+      if (parsed.data.favorite) {
+        this.database
+          .prepare(
+            `INSERT INTO favorites (owner_id, card_id, created_at, updated_at)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(owner_id, card_id) DO UPDATE SET updated_at = excluded.updated_at`,
+          )
+          .run(ownerId, parsed.data.card_id, timestamp, timestamp);
+      } else {
+        this.database
+          .prepare("DELETE FROM favorites WHERE owner_id = ? AND card_id = ?")
+          .run(ownerId, parsed.data.card_id);
+      }
+      this.database
+        .prepare(
+          `INSERT INTO operation_receipts
+           (owner_id, operation, idempotency_key, request_payload)
+           VALUES (?, 'favorite_card', ?, ?)`,
+        )
+        .run(ownerId, parsed.data.idempotency_key, payload);
+      return {
+        card_id: parsed.data.card_id,
+        favorite: parsed.data.favorite,
+        replayed: false,
+      };
+    });
+    return transaction.immediate();
+  }
+
+  public listFavorites(ownerId: string): Favorite[] {
+    return this.database
+      .prepare(
+        `SELECT favorites.* FROM favorites
+         INNER JOIN cards ON cards.id = favorites.card_id
+         INNER JOIN decks ON decks.id = cards.deck_id
+         WHERE favorites.owner_id = ? AND cards.owner_id = ? AND decks.owner_id = ?
+         ORDER BY favorites.created_at ASC, favorites.card_id ASC`,
+      )
+      .all(ownerId, ownerId, ownerId) as Favorite[];
   }
 
   public update(ownerId: string, id: string, patch: unknown): Card {
