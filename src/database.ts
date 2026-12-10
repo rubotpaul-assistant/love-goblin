@@ -32,6 +32,15 @@ import {
   saveMemorySchema,
   updateMemorySchema,
   deleteMemorySchema,
+  createInvitationScheduleSchema,
+  updateInvitationScheduleSchema,
+  deleteInvitationScheduleSchema,
+  invitationScheduleListQuerySchema,
+  InvitationScheduleListQuery,
+  InvitationSchedule,
+  Invitation,
+  invitationListQuerySchema,
+  InvitationListQuery,
 } from "./domain";
 
 const migration = `
@@ -156,6 +165,46 @@ CREATE TABLE IF NOT EXISTS memory_receipts (
   PRIMARY KEY (owner_id, operation, idempotency_key),
   FOREIGN KEY (memory_id) REFERENCES saved_memories(id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS invitation_schedules (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  days_of_week TEXT NOT NULL,
+  local_time TEXT NOT NULL,
+  timezone TEXT NOT NULL,
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  quiet_hours TEXT,
+  enabled_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS invitation_schedules_owner
+  ON invitation_schedules(owner_id, created_at, id);
+CREATE TABLE IF NOT EXISTS invitation_schedule_receipts (
+  owner_id TEXT NOT NULL,
+  operation TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  schedule_id TEXT,
+  request_hash TEXT NOT NULL,
+  response_payload TEXT NOT NULL,
+  PRIMARY KEY (owner_id, operation, idempotency_key)
+);
+CREATE TABLE IF NOT EXISTS invitations (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  schedule_id TEXT NOT NULL,
+  local_date TEXT NOT NULL,
+  scheduled_local_time TEXT NOT NULL,
+  scheduled_at TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE (schedule_id, local_date, scheduled_local_time),
+  FOREIGN KEY (schedule_id) REFERENCES invitation_schedules(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS invitations_owner_created
+  ON invitations(owner_id, created_at, id);
+CREATE TABLE IF NOT EXISTS invitation_worker_state (
+  owner_id TEXT PRIMARY KEY,
+  last_evaluated_at TEXT NOT NULL
+);
 `;
 
 type DeckRow = Omit<Deck, "archived"> & { archived: 0 | 1 };
@@ -179,6 +228,27 @@ type SessionCardRow = Omit<SessionCard, "card_snapshot"> & {
   idempotency_key: string;
   request_payload: string;
 };
+type InvitationScheduleRow = Omit<
+  InvitationSchedule,
+  "days_of_week" | "quiet_hours" | "enabled"
+> & {
+  days_of_week: string;
+  quiet_hours: string | null;
+  enabled: 0 | 1;
+};
+
+function invitationScheduleFromRow(
+  row: InvitationScheduleRow,
+): InvitationSchedule {
+  return {
+    ...row,
+    days_of_week: JSON.parse(row.days_of_week) as number[],
+    quiet_hours: row.quiet_hours
+      ? (JSON.parse(row.quiet_hours) as { start: string; end: string })
+      : null,
+    enabled: row.enabled === 1,
+  };
+}
 
 function sessionCardFromRow(row: SessionCardRow): SessionCard {
   return {
@@ -1444,6 +1514,458 @@ export class SavedMemoryService {
       .get(ownerId, id);
     if (!session)
       throw new DomainError("NOT_FOUND", "Conversation session not found");
+  }
+}
+
+export class InvitationScheduleService {
+  public constructor(
+    private readonly database: Database.Database,
+    private readonly now: () => Date = () => new Date(),
+    private readonly makeId: () => string = randomUUID,
+  ) {
+    database.exec(migration);
+  }
+
+  public create(ownerId: string, input: unknown): InvitationSchedule {
+    const parsed = createInvitationScheduleSchema.safeParse(input);
+    if (!parsed.success) throw validationError(parsed.error);
+    const { idempotency_key: key, ...scheduleInput } = parsed.data;
+    const payload = JSON.stringify(scheduleInput);
+    return this.database
+      .transaction(() => {
+        const replay = this.replay<InvitationSchedule>(
+          ownerId,
+          "create",
+          key,
+          payload,
+        );
+        if (replay) return replay;
+        const timestamp = this.now().toISOString();
+        const schedule: InvitationSchedule = {
+          id: this.makeId(),
+          owner_id: ownerId,
+          ...scheduleInput,
+          enabled_at: scheduleInput.enabled ? timestamp : null,
+          created_at: timestamp,
+          updated_at: timestamp,
+        };
+        this.database
+          .prepare(
+            `INSERT INTO invitation_schedules
+         (id, owner_id, days_of_week, local_time, timezone, enabled,
+          quiet_hours, enabled_at, created_at, updated_at)
+         VALUES (@id, @owner_id, @days_of_week, @local_time, @timezone, @enabled,
+          @quiet_hours, @enabled_at, @created_at, @updated_at)`,
+          )
+          .run({
+            ...schedule,
+            days_of_week: JSON.stringify(schedule.days_of_week),
+            quiet_hours: schedule.quiet_hours
+              ? JSON.stringify(schedule.quiet_hours)
+              : null,
+            enabled: schedule.enabled ? 1 : 0,
+          });
+        this.record(ownerId, "create", key, schedule.id, payload, schedule);
+        return schedule;
+      })
+      .immediate();
+  }
+
+  public get(ownerId: string, id: string): InvitationSchedule {
+    const row = this.database
+      .prepare(
+        "SELECT * FROM invitation_schedules WHERE owner_id = ? AND id = ?",
+      )
+      .get(ownerId, id) as InvitationScheduleRow | undefined;
+    if (!row)
+      throw new DomainError("NOT_FOUND", "Invitation schedule not found");
+    return invitationScheduleFromRow(row);
+  }
+
+  public list(
+    ownerId: string,
+    query: InvitationScheduleListQuery = {},
+  ): { items: InvitationSchedule[]; next_cursor: string | null } {
+    const parsed = invitationScheduleListQuerySchema.safeParse(query);
+    if (!parsed.success) throw validationError(parsed.error);
+    const cursor = parsed.data.cursor
+      ? decodeCursor(parsed.data.cursor)
+      : undefined;
+    const rows = this.database
+      .prepare(
+        `SELECT * FROM invitation_schedules
+         WHERE owner_id = @owner_id
+           AND (@enabled IS NULL OR enabled = @enabled)
+           AND (@cursor_created_at IS NULL OR created_at > @cursor_created_at
+             OR (created_at = @cursor_created_at AND id > @cursor_id))
+         ORDER BY created_at, id LIMIT @fetch_limit`,
+      )
+      .all({
+        owner_id: ownerId,
+        enabled:
+          parsed.data.enabled === undefined
+            ? null
+            : parsed.data.enabled
+              ? 1
+              : 0,
+        cursor_created_at: cursor?.created_at ?? null,
+        cursor_id: cursor?.id ?? null,
+        fetch_limit: parsed.data.limit + 1,
+      }) as InvitationScheduleRow[];
+    const schedules = rows.map(invitationScheduleFromRow);
+    const items = schedules.slice(0, parsed.data.limit);
+    const last = items[items.length - 1];
+    return {
+      items,
+      next_cursor:
+        schedules.length > parsed.data.limit && last
+          ? encodeCursor(last)
+          : null,
+    };
+  }
+
+  public update(
+    ownerId: string,
+    id: string,
+    patch: unknown,
+  ): InvitationSchedule {
+    const parsed = updateInvitationScheduleSchema.safeParse(patch);
+    if (!parsed.success) throw validationError(parsed.error);
+    const { idempotency_key: key, ...changes } = parsed.data;
+    const payload = JSON.stringify({ id, ...changes });
+    return this.database
+      .transaction(() => {
+        const replay = this.replay<InvitationSchedule>(
+          ownerId,
+          "update",
+          key,
+          payload,
+        );
+        if (replay) return replay;
+        const existing = this.get(ownerId, id);
+        const timestamp = this.now().toISOString();
+        const next: InvitationSchedule = {
+          ...existing,
+          ...changes,
+          enabled_at:
+            changes.enabled === true && !existing.enabled
+              ? timestamp
+              : changes.enabled === false
+                ? null
+                : existing.enabled_at,
+          updated_at: timestamp,
+        };
+        this.database
+          .prepare(
+            `UPDATE invitation_schedules SET days_of_week = @days_of_week,
+         local_time = @local_time, timezone = @timezone, enabled = @enabled,
+         quiet_hours = @quiet_hours, enabled_at = @enabled_at, updated_at = @updated_at
+         WHERE owner_id = @owner_id AND id = @id`,
+          )
+          .run({
+            ...next,
+            days_of_week: JSON.stringify(next.days_of_week),
+            quiet_hours: next.quiet_hours
+              ? JSON.stringify(next.quiet_hours)
+              : null,
+            enabled: next.enabled ? 1 : 0,
+          });
+        this.record(ownerId, "update", key, id, payload, next);
+        return next;
+      })
+      .immediate();
+  }
+
+  public delete(
+    ownerId: string,
+    id: string,
+    input: unknown,
+  ): { id: string; deleted: true } {
+    const parsed = deleteInvitationScheduleSchema.safeParse(input);
+    if (!parsed.success) throw validationError(parsed.error);
+    const payload = JSON.stringify({ id });
+    return this.database
+      .transaction(() => {
+        const replay = this.replay<{ id: string; deleted: true }>(
+          ownerId,
+          "delete",
+          parsed.data.idempotency_key,
+          payload,
+        );
+        if (replay) return replay;
+        this.get(ownerId, id);
+        this.database
+          .prepare(
+            "DELETE FROM invitation_schedules WHERE owner_id = ? AND id = ?",
+          )
+          .run(ownerId, id);
+        const response = { id, deleted: true as const };
+        this.record(
+          ownerId,
+          "delete",
+          parsed.data.idempotency_key,
+          null,
+          payload,
+          response,
+        );
+        return response;
+      })
+      .immediate();
+  }
+
+  public generate(ownerId: string, from: Date, through: Date): Invitation[] {
+    if (
+      Number.isNaN(from.getTime()) ||
+      Number.isNaN(through.getTime()) ||
+      from >= through ||
+      through.getTime() - from.getTime() > 24 * 60 * 60 * 1000
+    ) {
+      throw new DomainError(
+        "VALIDATION_ERROR",
+        "Occurrence window must be positive and no longer than 24 hours",
+      );
+    }
+    return this.database
+      .transaction(() => {
+        const schedules = this.listAllEnabled(ownerId);
+        const created: Invitation[] = [];
+        for (const schedule of schedules) {
+          for (const occurrence of this.findOccurrences(
+            schedule,
+            from,
+            through,
+          )) {
+            if (this.isQuiet(schedule, occurrence.localTime)) continue;
+            const invitation: Invitation = {
+              id: this.makeId(),
+              owner_id: ownerId,
+              schedule_id: schedule.id,
+              local_date: occurrence.localDate,
+              scheduled_local_time: schedule.local_time,
+              scheduled_at: occurrence.instant.toISOString(),
+              created_at: this.now().toISOString(),
+            };
+            const result = this.database
+              .prepare(
+                `INSERT OR IGNORE INTO invitations
+               (id, owner_id, schedule_id, local_date, scheduled_local_time,
+                scheduled_at, created_at)
+               VALUES (@id, @owner_id, @schedule_id, @local_date,
+                @scheduled_local_time, @scheduled_at, @created_at)`,
+              )
+              .run(invitation);
+            if (result.changes === 1) created.push(invitation);
+          }
+        }
+        return created;
+      })
+      .immediate();
+  }
+
+  public evaluate(ownerId: string, through: Date = this.now()): Invitation[] {
+    if (Number.isNaN(through.getTime()))
+      throw new DomainError("VALIDATION_ERROR", "Evaluation time is invalid");
+    return this.database
+      .transaction(() => {
+        const state = this.database
+          .prepare(
+            "SELECT last_evaluated_at FROM invitation_worker_state WHERE owner_id = ?",
+          )
+          .get(ownerId) as { last_evaluated_at: string } | undefined;
+        const horizon = through.getTime() - 24 * 60 * 60 * 1000;
+        const previous = state
+          ? new Date(state.last_evaluated_at).getTime()
+          : horizon;
+        const created = this.generateNewest(
+          ownerId,
+          new Date(Math.max(previous, horizon)),
+          through,
+        );
+        this.database
+          .prepare(
+            `INSERT INTO invitation_worker_state (owner_id, last_evaluated_at)
+             VALUES (?, ?)
+             ON CONFLICT(owner_id) DO UPDATE SET last_evaluated_at = excluded.last_evaluated_at`,
+          )
+          .run(ownerId, through.toISOString());
+        return created;
+      })
+      .immediate();
+  }
+
+  public listInvitations(
+    ownerId: string,
+    query: InvitationListQuery = {},
+  ): { items: Invitation[]; next_cursor: string | null } {
+    const parsed = invitationListQuerySchema.safeParse(query);
+    if (!parsed.success) throw validationError(parsed.error);
+    const cursor = parsed.data.cursor
+      ? decodeCursor(parsed.data.cursor)
+      : undefined;
+    const rows = this.database
+      .prepare(
+        `SELECT * FROM invitations
+         WHERE owner_id = @owner_id
+           AND (@cursor_created_at IS NULL OR created_at > @cursor_created_at
+             OR (created_at = @cursor_created_at AND id > @cursor_id))
+         ORDER BY created_at, id LIMIT @fetch_limit`,
+      )
+      .all({
+        owner_id: ownerId,
+        cursor_created_at: cursor?.created_at ?? null,
+        cursor_id: cursor?.id ?? null,
+        fetch_limit: parsed.data.limit + 1,
+      }) as Invitation[];
+    const items = rows.slice(0, parsed.data.limit);
+    const last = items[items.length - 1];
+    return {
+      items,
+      next_cursor:
+        rows.length > parsed.data.limit && last ? encodeCursor(last) : null,
+    };
+  }
+
+  private generateNewest(
+    ownerId: string,
+    from: Date,
+    through: Date,
+  ): Invitation[] {
+    const schedules = this.listAllEnabled(ownerId);
+    const created: Invitation[] = [];
+    for (const schedule of schedules) {
+      const occurrences = this.findOccurrences(schedule, from, through);
+      const occurrence = occurrences[occurrences.length - 1];
+      if (!occurrence || this.isQuiet(schedule, occurrence.localTime)) continue;
+      const invitation: Invitation = {
+        id: this.makeId(),
+        owner_id: ownerId,
+        schedule_id: schedule.id,
+        local_date: occurrence.localDate,
+        scheduled_local_time: schedule.local_time,
+        scheduled_at: occurrence.instant.toISOString(),
+        created_at: this.now().toISOString(),
+      };
+      const result = this.database
+        .prepare(
+          `INSERT OR IGNORE INTO invitations
+           (id, owner_id, schedule_id, local_date, scheduled_local_time,
+            scheduled_at, created_at)
+           VALUES (@id, @owner_id, @schedule_id, @local_date,
+            @scheduled_local_time, @scheduled_at, @created_at)`,
+        )
+        .run(invitation);
+      if (result.changes === 1) created.push(invitation);
+    }
+    return created;
+  }
+
+  private findOccurrences(
+    schedule: InvitationSchedule,
+    from: Date,
+    through: Date,
+  ): { instant: Date; localDate: string; localTime: string }[] {
+    const formatter = new Intl.DateTimeFormat("en-CA", {
+      timeZone: schedule.timezone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+      weekday: "short",
+    });
+    const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const enabledAt = schedule.enabled_at
+      ? new Date(schedule.enabled_at).getTime()
+      : from.getTime();
+    const lowerBound = Math.max(from.getTime(), enabledAt);
+    const start = Math.ceil(lowerBound / 60_000) * 60_000;
+    const found: { instant: Date; localDate: string; localTime: string }[] = [];
+    for (let time = start; time < through.getTime(); time += 60_000) {
+      const instant = new Date(time);
+      const parts = Object.fromEntries(
+        formatter.formatToParts(instant).map((part) => [part.type, part.value]),
+      );
+      const localTime = `${parts.hour}:${parts.minute}`;
+      if (
+        localTime === schedule.local_time &&
+        schedule.days_of_week.includes(weekdays.indexOf(parts.weekday))
+      ) {
+        found.push({
+          instant,
+          localDate: `${parts.year}-${parts.month}-${parts.day}`,
+          localTime,
+        });
+      }
+    }
+    return found;
+  }
+
+  private listAllEnabled(ownerId: string): InvitationSchedule[] {
+    const schedules: InvitationSchedule[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = this.list(ownerId, { limit: 100, enabled: true, cursor });
+      schedules.push(...page.items);
+      cursor = page.next_cursor ?? undefined;
+    } while (cursor);
+    return schedules;
+  }
+
+  private isQuiet(schedule: InvitationSchedule, localTime: string): boolean {
+    const quiet = schedule.quiet_hours;
+    if (!quiet) return false;
+    return quiet.start < quiet.end
+      ? localTime >= quiet.start && localTime < quiet.end
+      : localTime >= quiet.start || localTime < quiet.end;
+  }
+
+  private replay<T>(
+    ownerId: string,
+    operation: string,
+    key: string,
+    payload: string,
+  ): T | undefined {
+    const receipt = this.database
+      .prepare(
+        `SELECT request_hash, response_payload FROM invitation_schedule_receipts
+       WHERE owner_id = ? AND operation = ? AND idempotency_key = ?`,
+      )
+      .get(ownerId, operation, key) as
+      { request_hash: string; response_payload: string } | undefined;
+    if (!receipt) return undefined;
+    const hash = createHash("sha256").update(payload).digest("hex");
+    if (receipt.request_hash !== hash) {
+      throw new DomainError(
+        "CONFLICT",
+        "Idempotency key was already used with a different request",
+      );
+    }
+    return JSON.parse(receipt.response_payload) as T;
+  }
+
+  private record(
+    ownerId: string,
+    operation: string,
+    key: string,
+    scheduleId: string | null,
+    payload: string,
+    response: unknown,
+  ): void {
+    this.database
+      .prepare(
+        `INSERT INTO invitation_schedule_receipts
+       (owner_id, operation, idempotency_key, schedule_id, request_hash, response_payload)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        ownerId,
+        operation,
+        key,
+        scheduleId,
+        createHash("sha256").update(payload).digest("hex"),
+        JSON.stringify(response),
+      );
   }
 }
 

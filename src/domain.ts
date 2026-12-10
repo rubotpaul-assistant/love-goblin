@@ -280,6 +280,105 @@ export interface SavedMemory {
   updated_at: string;
 }
 
+const localTime = z
+  .string()
+  .regex(
+    /^([01]\d|2[0-3]):[0-5]\d$/,
+    "Time must use HH:MM in 24-hour local time",
+  );
+const daysOfWeek = z
+  .array(z.number().int().min(0).max(6))
+  .min(1)
+  .max(7)
+  .refine((days) => new Set(days).size === days.length, "Days must be unique");
+const quietHoursSchema = z
+  .object({ start: localTime, end: localTime })
+  .strict()
+  .refine(
+    (value) => value.start !== value.end,
+    "Quiet-hour boundaries cannot be equal",
+  );
+
+export const createInvitationScheduleSchema = z
+  .object({
+    idempotency_key: z.string().trim().min(1).max(200),
+    days_of_week: daysOfWeek,
+    local_time: localTime,
+    timezone: ianaTimezone,
+    enabled: z.boolean().default(true),
+    quiet_hours: quietHoursSchema.nullable().default(null),
+  })
+  .strict();
+
+export const updateInvitationScheduleSchema = z
+  .object({
+    idempotency_key: z.string().trim().min(1).max(200),
+    days_of_week: daysOfWeek.optional(),
+    local_time: localTime.optional(),
+    timezone: ianaTimezone.optional(),
+    enabled: z.boolean().optional(),
+    quiet_hours: quietHoursSchema.nullable().optional(),
+  })
+  .strict()
+  .refine(
+    (value) => Object.values(value).every((field) => field !== undefined),
+    "Patch fields cannot be undefined",
+  )
+  .refine(
+    (value) => Object.keys(value).some((field) => field !== "idempotency_key"),
+    "Patch must contain a field",
+  );
+
+export const deleteInvitationScheduleSchema = z
+  .object({ idempotency_key: z.string().trim().min(1).max(200) })
+  .strict();
+
+export type CreateInvitationScheduleInput = z.infer<
+  typeof createInvitationScheduleSchema
+>;
+
+export const invitationScheduleListQuerySchema = z
+  .object({
+    limit: z.number().int().min(1).max(100).default(50),
+    cursor: z.string().min(1).optional(),
+    enabled: z.boolean().optional(),
+  })
+  .strict();
+
+export type InvitationScheduleListQuery = z.input<
+  typeof invitationScheduleListQuerySchema
+>;
+
+export interface InvitationSchedule extends Omit<
+  CreateInvitationScheduleInput,
+  "idempotency_key"
+> {
+  id: string;
+  owner_id: string;
+  created_at: string;
+  updated_at: string;
+  enabled_at: string | null;
+}
+
+export interface Invitation {
+  id: string;
+  owner_id: string;
+  schedule_id: string;
+  local_date: string;
+  scheduled_local_time: string;
+  scheduled_at: string;
+  created_at: string;
+}
+
+export const invitationListQuerySchema = z
+  .object({
+    limit: z.number().int().min(1).max(100).default(50),
+    cursor: z.string().min(1).optional(),
+  })
+  .strict();
+
+export type InvitationListQuery = z.input<typeof invitationListQuerySchema>;
+
 export const createCardSchema = z
   .object({
     deck_id: z.string().trim().min(1),
