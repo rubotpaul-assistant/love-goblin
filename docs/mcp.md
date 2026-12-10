@@ -85,6 +85,7 @@ All examples below are valid tool arguments. IDs and cursors are illustrative.
 | `love_get_invitation_schedule` | `{"id":"schedule-id"}`. | One schedule. |
 | `love_update_invitation_schedule` | `{"id":"schedule-id","patch":{"enabled":false,"idempotency_key":"schedule-update-1"}}`. | The updated, paused, or resumed schedule. |
 | `love_delete_invitation_schedule` | `{"id":"schedule-id","idempotency_key":"schedule-delete-1"}`. Destructive. | A deletion receipt; existing inbox history remains. |
+| `love_evaluate_invitation_schedules` | `{}` evaluates through the current time; `{"through":"2026-12-11T18:00:00Z"}` supplies an explicit inclusive boundary. | Newly persisted eligible invitations. Repeated evaluation is deduplicated. |
 | `love_list_invitations` | `{}` or `{"limit":20,"cursor":"..."}`. | A page of persisted local invitations. |
 
 ## Data portability tools

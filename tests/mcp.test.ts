@@ -93,6 +93,7 @@ describe("MCP adapter", () => {
       "love_get_invitation_schedule",
       "love_update_invitation_schedule",
       "love_delete_invitation_schedule",
+      "love_evaluate_invitation_schedules",
       "love_list_invitations",
       "love_export_data",
       "love_delete_all_data",
@@ -430,6 +431,39 @@ describe("MCP adapter", () => {
       client.callTool({ name: "love_list_invitations", arguments: {} }),
     ).resolves.toMatchObject({
       structuredContent: { data: { items: [], next_cursor: null } },
+    });
+
+    const dueSchedule = await client.callTool({
+      name: "love_create_invitation_schedule",
+      arguments: {
+        idempotency_key: "schedule-due-1",
+        days_of_week: [5],
+        local_time: "09:30",
+        timezone: "America/Los_Angeles",
+        enabled: true,
+        quiet_hours: null,
+      },
+    });
+    const dueScheduleId = (
+      dueSchedule.structuredContent as { data: { id: string } }
+    ).data.id;
+    await expect(
+      client.callTool({
+        name: "love_evaluate_invitation_schedules",
+        arguments: { through: "2026-12-11T18:00:00.000Z" },
+      }),
+    ).resolves.toMatchObject({
+      structuredContent: {
+        ok: true,
+        data: [{ schedule_id: dueScheduleId }],
+      },
+    });
+    await expect(
+      client.callTool({ name: "love_list_invitations", arguments: {} }),
+    ).resolves.toMatchObject({
+      structuredContent: {
+        data: { items: [{ schedule_id: dueScheduleId }], next_cursor: null },
+      },
     });
     await expect(
       client.callTool({

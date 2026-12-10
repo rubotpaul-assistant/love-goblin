@@ -589,6 +589,28 @@ export function createMcpServer(
   );
 
   server.registerTool(
+    "love_evaluate_invitation_schedules",
+    {
+      description:
+        "Evaluate due local invitation schedules and persist eligible inbox invitations.",
+      inputSchema: z
+        .object({
+          through: z.iso.datetime({ offset: true }).optional(),
+        })
+        .strict(),
+      outputSchema: envelopeSchema,
+      annotations: writeAnnotations,
+    },
+    ({ through }) =>
+      invoke(() =>
+        invitations.evaluate(
+          ownerId,
+          through === undefined ? undefined : new Date(through),
+        ),
+      ),
+  );
+
+  server.registerTool(
     "love_list_invitations",
     {
       description: "List persisted invitations in the local inbox.",
