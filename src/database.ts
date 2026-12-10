@@ -1194,30 +1194,30 @@ export class SavedMemoryService {
     const parsed = saveMemorySchema.safeParse(input);
     if (!parsed.success) throw validationError(parsed.error);
     const payload = JSON.stringify(parsed.data);
-    const replay = this.replay<SavedMemory>(
-      ownerId,
-      "create_memory",
-      parsed.data.idempotency_key,
-      payload,
-    );
-    if (replay) return replay;
-    if (parsed.data.session_id)
-      this.requireOwnedSession(ownerId, parsed.data.session_id);
-    const timestamp = this.now().toISOString();
-    const memory: SavedMemory = {
-      id: this.makeId(),
-      owner_id: ownerId,
-      session_id: parsed.data.session_id,
-      subject_label: parsed.data.subject_label,
-      supplied_by_label: parsed.data.supplied_by_label,
-      content: parsed.data.content,
-      sensitivity: parsed.data.sensitivity,
-      consent_note: parsed.data.consent_note,
-      confirmed_at: timestamp,
-      created_at: timestamp,
-      updated_at: timestamp,
-    };
     const create = this.database.transaction(() => {
+      const replay = this.replay<SavedMemory>(
+        ownerId,
+        "create_memory",
+        parsed.data.idempotency_key,
+        payload,
+      );
+      if (replay) return replay;
+      if (parsed.data.session_id)
+        this.requireOwnedSession(ownerId, parsed.data.session_id);
+      const timestamp = this.now().toISOString();
+      const memory: SavedMemory = {
+        id: this.makeId(),
+        owner_id: ownerId,
+        session_id: parsed.data.session_id,
+        subject_label: parsed.data.subject_label,
+        supplied_by_label: parsed.data.supplied_by_label,
+        content: parsed.data.content,
+        sensitivity: parsed.data.sensitivity,
+        consent_note: parsed.data.consent_note,
+        confirmed_at: timestamp,
+        created_at: timestamp,
+        updated_at: timestamp,
+      };
       this.database
         .prepare(
           `INSERT INTO saved_memories
@@ -1235,9 +1235,9 @@ export class SavedMemoryService {
         payload,
         memory,
       );
+      return memory;
     });
-    create.immediate();
-    return memory;
+    return create.immediate();
   }
 
   public get(ownerId: string, id: string): SavedMemory {
@@ -1291,16 +1291,6 @@ export class SavedMemoryService {
     const parsed = updateMemorySchema.safeParse(patch);
     if (!parsed.success) throw validationError(parsed.error);
     const payload = JSON.stringify({ id, ...parsed.data });
-    const replay = this.replay<SavedMemory>(
-      ownerId,
-      "update_memory",
-      parsed.data.idempotency_key,
-      payload,
-    );
-    if (replay) return replay;
-    const existing = this.get(ownerId, id);
-    if (parsed.data.session_id)
-      this.requireOwnedSession(ownerId, parsed.data.session_id);
     const confirmationRequired = [
       "content",
       "supplied_by_label",
@@ -1312,18 +1302,29 @@ export class SavedMemoryService {
         "Content, supplier, or sensitivity changes require confirmed: true",
         "confirmed",
       );
-    const timestamp = this.now().toISOString();
-    const next: SavedMemory = {
-      ...existing,
-      ...parsed.data,
-      confirmed_at: confirmationRequired ? timestamp : existing.confirmed_at,
-      updated_at: timestamp,
-    };
-    delete (
-      next as SavedMemory & { confirmed?: true; idempotency_key?: string }
-    ).confirmed;
-    delete (next as SavedMemory & { idempotency_key?: string }).idempotency_key;
     const update = this.database.transaction(() => {
+      const replay = this.replay<SavedMemory>(
+        ownerId,
+        "update_memory",
+        parsed.data.idempotency_key,
+        payload,
+      );
+      if (replay) return replay;
+      const existing = this.get(ownerId, id);
+      if (parsed.data.session_id)
+        this.requireOwnedSession(ownerId, parsed.data.session_id);
+      const timestamp = this.now().toISOString();
+      const next: SavedMemory = {
+        ...existing,
+        ...parsed.data,
+        confirmed_at: confirmationRequired ? timestamp : existing.confirmed_at,
+        updated_at: timestamp,
+      };
+      delete (
+        next as SavedMemory & { confirmed?: true; idempotency_key?: string }
+      ).confirmed;
+      delete (next as SavedMemory & { idempotency_key?: string })
+        .idempotency_key;
       this.database
         .prepare(
           `UPDATE saved_memories SET session_id = @session_id,
@@ -1341,9 +1342,9 @@ export class SavedMemoryService {
         payload,
         next,
       );
+      return next;
     });
-    update.immediate();
-    return next;
+    return update.immediate();
   }
 
   public delete(
@@ -1354,15 +1355,15 @@ export class SavedMemoryService {
     const parsed = deleteMemorySchema.safeParse(input);
     if (!parsed.success) throw validationError(parsed.error);
     const payload = JSON.stringify({ id, ...parsed.data });
-    const replay = this.replay<{ id: string; deleted: true }>(
-      ownerId,
-      "delete_memory",
-      parsed.data.idempotency_key,
-      payload,
-    );
-    if (replay) return replay;
     const response = { id, deleted: true as const };
     const remove = this.database.transaction(() => {
+      const replay = this.replay<{ id: string; deleted: true }>(
+        ownerId,
+        "delete_memory",
+        parsed.data.idempotency_key,
+        payload,
+      );
+      if (replay) return replay;
       this.get(ownerId, id);
       this.database
         .prepare("DELETE FROM saved_memories WHERE owner_id = ? AND id = ?")
@@ -1380,9 +1381,9 @@ export class SavedMemoryService {
         payload,
         response,
       );
+      return response;
     });
-    remove.immediate();
-    return response;
+    return remove.immediate();
   }
 
   private replay<T>(

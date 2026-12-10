@@ -324,4 +324,81 @@ describe("SavedMemoryService lifecycle", () => {
       rmSync(directory, { recursive: true, force: true });
     }
   });
+
+  it("replays the same create retry across separate database connections", () => {
+    const directory = mkdtempSync(join(tmpdir(), "love-goblin-memory-retry-"));
+    const path = join(directory, "state.sqlite");
+    const firstDatabase = new Database(path);
+    const secondDatabase = new Database(path);
+    try {
+      const input = {
+        idempotency_key: "cross-connection-retry",
+        content: "Keep one durable copy",
+        sensitivity: "private" as const,
+        confirmed: true as const,
+      };
+      const first = new SavedMemoryService(
+        firstDatabase,
+        () => new Date("2026-12-10T11:35:00.000Z"),
+        () => "memory-1",
+      );
+      const second = new SavedMemoryService(
+        secondDatabase,
+        () => new Date("2026-12-10T11:36:00.000Z"),
+        () => "memory-2",
+      );
+
+      const created = first.create("owner-1", input);
+      expect(second.create("owner-1", input)).toEqual(created);
+      expect(second.list("owner-1").items).toEqual([created]);
+    } finally {
+      secondDatabase.close();
+      firstDatabase.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("merges updates against the latest row from another connection", () => {
+    const directory = mkdtempSync(join(tmpdir(), "love-goblin-memory-update-"));
+    const path = join(directory, "state.sqlite");
+    const firstDatabase = new Database(path);
+    const secondDatabase = new Database(path);
+    try {
+      const first = new SavedMemoryService(
+        firstDatabase,
+        () => new Date("2026-12-10T11:35:00.000Z"),
+        () => "memory-1",
+      );
+      const second = new SavedMemoryService(
+        secondDatabase,
+        () => new Date("2026-12-10T11:36:00.000Z"),
+      );
+      const created = first.create("owner-1", {
+        idempotency_key: "create",
+        subject_label: "Original label",
+        content: "Keep this memory",
+        sensitivity: "private",
+        confirmed: true,
+      });
+
+      first.update("owner-1", created.id, {
+        idempotency_key: "change-label",
+        subject_label: "Latest label",
+      });
+      const merged = second.update("owner-1", created.id, {
+        idempotency_key: "add-note",
+        consent_note: "Confirmed in conversation",
+      });
+
+      expect(merged).toMatchObject({
+        subject_label: "Latest label",
+        consent_note: "Confirmed in conversation",
+      });
+      expect(first.get("owner-1", created.id)).toEqual(merged);
+    } finally {
+      secondDatabase.close();
+      firstDatabase.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
 });
