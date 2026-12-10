@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type Database from "better-sqlite3";
 import { z } from "zod";
 
@@ -97,6 +98,52 @@ function invoke(operation: () => unknown) {
   }
 }
 
+function normalizeBoundaryValidation(
+  resultValue: CallToolResult,
+): CallToolResult {
+  const text = resultValue.content.find(
+    (
+      item,
+    ): item is Extract<
+      (typeof resultValue.content)[number],
+      { type: "text" }
+    > => item.type === "text",
+  )?.text;
+  if (
+    !resultValue.isError ||
+    resultValue.structuredContent !== undefined ||
+    !text?.includes("Input validation error:")
+  ) {
+    return resultValue;
+  }
+  return result({
+    ok: false,
+    error: {
+      code: "VALIDATION_ERROR",
+      message: "The tool arguments are invalid.",
+      field: null,
+    },
+  });
+}
+
+function normalizeToolBoundaryErrors(server: McpServer): void {
+  const protocol = server.server;
+  const setRequestHandler = protocol.setRequestHandler.bind(protocol);
+  protocol.setRequestHandler = ((schema, handler) =>
+    setRequestHandler(schema, async (request, extra) => {
+      const response = await handler(request, extra);
+      if (
+        request.method === "tools/call" &&
+        typeof response === "object" &&
+        response !== null &&
+        "content" in response
+      ) {
+        return normalizeBoundaryValidation(response as CallToolResult);
+      }
+      return response;
+    })) as typeof protocol.setRequestHandler;
+}
+
 /** Build the MCP server for one locally configured owner. */
 export function createMcpServer(
   database: Database.Database,
@@ -110,6 +157,7 @@ export function createMcpServer(
   const memories = new SavedMemoryService(database);
   const invitations = new InvitationScheduleService(database);
   const ownerData = new OwnerDataService(database, artifactDirectory);
+  normalizeToolBoundaryErrors(server);
 
   server.registerTool(
     "love_list_decks",
@@ -384,7 +432,7 @@ export function createMcpServer(
     "love_add_session_card",
     {
       description: "Add a card snapshot to an active session.",
-      inputSchema: addSessionCardSchema.extend({
+      inputSchema: addSessionCardSchema.safeExtend({
         session_id: z.string().min(1),
       }),
       outputSchema: envelopeSchema,

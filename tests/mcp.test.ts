@@ -479,6 +479,35 @@ describe("MCP adapter", () => {
       structuredContent: { data: { items: [] } },
     });
 
+    const boundaryValidation = await client.callTool({
+      name: "love_create_card",
+      arguments: { deck_id: "missing-required-fields" },
+    });
+    expect(boundaryValidation).toEqual({
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            ok: false,
+            error: {
+              code: "VALIDATION_ERROR",
+              message: "The tool arguments are invalid.",
+              field: null,
+            },
+          }),
+        },
+      ],
+      structuredContent: {
+        ok: false,
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "The tool arguments are invalid.",
+          field: null,
+        },
+      },
+      isError: true,
+    });
+
     const invalid = await client.callTool({
       name: "love_create_card",
       arguments: {
