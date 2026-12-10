@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   Card,
   CardDraw,
@@ -18,6 +18,15 @@ import {
   SkipCardInput,
   updateDeckSchema,
   updateCardSchema,
+  ConversationSession,
+  createSessionSchema,
+  updateSessionSchema,
+  sessionListQuerySchema,
+  SessionListQuery,
+  addSessionCardSchema,
+  AddSessionCardInput,
+  SessionCard,
+  SharedSessionMaterials,
 } from "./domain";
 
 const migration = `
@@ -80,6 +89,43 @@ CREATE TABLE IF NOT EXISTS operation_receipts (
   request_payload TEXT NOT NULL,
   PRIMARY KEY (owner_id, operation, idempotency_key)
 );
+CREATE TABLE IF NOT EXISTS conversation_sessions (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  effective_at TEXT NOT NULL,
+  timezone TEXT NOT NULL,
+  participant_labels TEXT NOT NULL,
+  private_reflection TEXT,
+  status TEXT NOT NULL CHECK (status IN ('active', 'completed')),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sessions_owner_status
+  ON conversation_sessions(owner_id, status, created_at, id);
+CREATE TABLE IF NOT EXISTS session_cards (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  card_id TEXT NOT NULL,
+  draw_id TEXT,
+  card_snapshot TEXT NOT NULL,
+  added_at TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  request_payload TEXT NOT NULL,
+  UNIQUE (owner_id, idempotency_key),
+  UNIQUE (owner_id, draw_id),
+  FOREIGN KEY (session_id) REFERENCES conversation_sessions(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS session_cards_session
+  ON session_cards(owner_id, session_id, added_at, id);
+CREATE TABLE IF NOT EXISTS session_draw_receipts (
+  owner_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  request_payload TEXT NOT NULL,
+  response_payload TEXT NOT NULL,
+  PRIMARY KEY (owner_id, session_id, idempotency_key)
+);
 `;
 
 type DeckRow = Omit<Deck, "archived"> & { archived: 0 | 1 };
@@ -95,6 +141,33 @@ type CardDrawRow = Omit<CardDraw, "card_snapshot"> & {
   idempotency_key: string;
   request_payload: string;
 };
+type SessionRow = Omit<ConversationSession, "participant_labels"> & {
+  participant_labels: string;
+};
+type SessionCardRow = Omit<SessionCard, "card_snapshot"> & {
+  card_snapshot: string;
+  idempotency_key: string;
+  request_payload: string;
+};
+
+function sessionCardFromRow(row: SessionCardRow): SessionCard {
+  return {
+    id: row.id,
+    owner_id: row.owner_id,
+    session_id: row.session_id,
+    card_id: row.card_id,
+    draw_id: row.draw_id,
+    card_snapshot: JSON.parse(row.card_snapshot) as Card,
+    added_at: row.added_at,
+  };
+}
+
+function sessionFromRow(row: SessionRow): ConversationSession {
+  return {
+    ...row,
+    participant_labels: JSON.parse(row.participant_labels) as string[],
+  };
+}
 
 function deckFromRow(row: DeckRow): Deck {
   return { ...row, archived: row.archived === 1 };
@@ -134,7 +207,7 @@ interface CardCursor {
   id: string;
 }
 
-function encodeCursor(card: Card): string {
+function encodeCursor(card: { created_at: string; id: string }): string {
   return Buffer.from(
     JSON.stringify({ created_at: card.created_at, id: card.id }),
   ).toString("base64url");
@@ -624,6 +697,455 @@ export class CardService {
     this.database
       .prepare("DELETE FROM cards WHERE owner_id = ? AND id = ?")
       .run(ownerId, id);
+    return { id, deleted: true };
+  }
+}
+
+export class ConversationSessionService {
+  public constructor(
+    private readonly database: Database.Database,
+    private readonly now: () => Date = () => new Date(),
+    private readonly makeId: () => string = randomUUID,
+    private readonly random: () => number = Math.random,
+  ) {
+    database.pragma("foreign_keys = ON");
+    database.exec(migration);
+    const receiptColumns = database
+      .prepare("PRAGMA table_info(session_draw_receipts)")
+      .all() as { name: string }[];
+    if (!receiptColumns.some((column) => column.name === "request_payload"))
+      database.exec(
+        "ALTER TABLE session_draw_receipts ADD COLUMN request_payload TEXT",
+      );
+  }
+
+  public create(ownerId: string, input: unknown): ConversationSession {
+    const parsed = createSessionSchema.safeParse(input);
+    if (!parsed.success) throw validationError(parsed.error);
+    const timestamp = this.now().toISOString();
+    const session: ConversationSession = {
+      ...parsed.data,
+      id: this.makeId(),
+      owner_id: ownerId,
+      status: "active",
+      created_at: timestamp,
+      updated_at: timestamp,
+    };
+    this.database
+      .prepare(
+        `INSERT INTO conversation_sessions
+       (id, owner_id, effective_at, timezone, participant_labels, private_reflection, status, created_at, updated_at)
+       VALUES (@id, @owner_id, @effective_at, @timezone, @participant_labels, @private_reflection, @status, @created_at, @updated_at)`,
+      )
+      .run({
+        ...session,
+        participant_labels: JSON.stringify(session.participant_labels),
+      });
+    return session;
+  }
+
+  public get(ownerId: string, id: string): ConversationSession {
+    const row = this.database
+      .prepare(
+        "SELECT * FROM conversation_sessions WHERE owner_id = ? AND id = ?",
+      )
+      .get(ownerId, id) as SessionRow | undefined;
+    if (!row)
+      throw new DomainError("NOT_FOUND", "Conversation session not found");
+    return sessionFromRow(row);
+  }
+
+  public currentDraw(ownerId: string, id: string): CardDraw | null {
+    this.get(ownerId, id);
+    const row = this.database
+      .prepare(
+        `SELECT * FROM card_draws
+         WHERE owner_id = ? AND session_id = ? AND status = 'drawn'
+         ORDER BY draw_order DESC LIMIT 1`,
+      )
+      .get(ownerId, id) as CardDrawRow | undefined;
+    return row ? drawFromRow(row) : null;
+  }
+
+  public draw(
+    ownerId: string,
+    id: string,
+    input: DrawCardInput,
+  ): { draw: CardDraw; exhaustion_explanation: string | null } {
+    const parsed = drawCardSchema.safeParse(input);
+    if (!parsed.success) throw validationError(parsed.error);
+    const requestPayload = JSON.stringify(parsed.data);
+    const transaction = this.database.transaction(() => {
+      const session = this.get(ownerId, id);
+      if (session.status === "completed")
+        throw new DomainError(
+          "CONFLICT",
+          "Completed sessions cannot draw cards",
+        );
+      const receipt = this.database
+        .prepare(
+          `SELECT request_payload, response_payload FROM session_draw_receipts
+           WHERE owner_id = ? AND session_id = ? AND idempotency_key = ?`,
+        )
+        .get(ownerId, id, parsed.data.idempotency_key) as
+        | { request_payload: string | null; response_payload: string }
+        | undefined;
+      if (receipt) {
+        if (receipt.request_payload !== requestPayload)
+          throw new DomainError(
+            "CONFLICT",
+            "Idempotency key was already used with different draw filters",
+            "idempotency_key",
+          );
+        return JSON.parse(receipt.response_payload) as {
+          draw: CardDraw;
+          exhaustion_explanation: string | null;
+        };
+      }
+      const existing = this.currentDraw(ownerId, id);
+      if (existing) {
+        const stored = this.database
+          .prepare(
+            "SELECT exhaustion_explanation FROM card_draws WHERE owner_id = ? AND id = ?",
+          )
+          .get(ownerId, existing.id) as {
+          exhaustion_explanation: string | null;
+        };
+        const result = {
+          draw: existing,
+          exhaustion_explanation: stored.exhaustion_explanation,
+        };
+        this.storeDrawReceipt(
+          ownerId,
+          id,
+          parsed.data.idempotency_key,
+          requestPayload,
+          result,
+        );
+        return result;
+      }
+      const cards = new CardService(
+        this.database,
+        this.now,
+        this.makeId,
+        this.random,
+      );
+      const result = cards.draw(ownerId, {
+        ...parsed.data,
+        idempotency_key: this.sessionKey(
+          id,
+          "draw",
+          parsed.data.idempotency_key,
+        ),
+      });
+      this.database
+        .prepare(
+          `UPDATE card_draws SET session_id = ?
+           WHERE owner_id = ? AND id = ? AND session_id IS NULL`,
+        )
+        .run(id, ownerId, result.draw.id);
+      const sessionResult = {
+        ...result,
+        draw: { ...result.draw, session_id: id },
+      };
+      this.storeDrawReceipt(
+        ownerId,
+        id,
+        parsed.data.idempotency_key,
+        requestPayload,
+        sessionResult,
+      );
+      return sessionResult;
+    });
+    return transaction.immediate();
+  }
+
+  private storeDrawReceipt(
+    ownerId: string,
+    sessionId: string,
+    idempotencyKey: string,
+    requestPayload: string,
+    result: { draw: CardDraw; exhaustion_explanation: string | null },
+  ): void {
+    this.database
+      .prepare(
+        `INSERT INTO session_draw_receipts
+         (owner_id, session_id, idempotency_key, request_payload, response_payload)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(
+        ownerId,
+        sessionId,
+        idempotencyKey,
+        requestPayload,
+        JSON.stringify(result),
+      );
+  }
+
+  public skipDraw(ownerId: string, id: string, input: SkipCardInput): CardDraw {
+    const parsed = skipCardSchema.safeParse(input);
+    if (!parsed.success) throw validationError(parsed.error);
+    const transaction = this.database.transaction(() => {
+      const session = this.get(ownerId, id);
+      if (session.status === "completed")
+        throw new DomainError(
+          "CONFLICT",
+          "Completed sessions cannot skip cards",
+        );
+      const cards = new CardService(
+        this.database,
+        this.now,
+        this.makeId,
+        this.random,
+      );
+      const draw = cards.getDraw(ownerId, parsed.data.draw_id);
+      if (draw.session_id !== id)
+        throw new DomainError(
+          "CONFLICT",
+          "Only a draw from this session can be skipped",
+        );
+      return cards.skip(ownerId, {
+        ...parsed.data,
+        idempotency_key: this.sessionKey(
+          id,
+          "skip",
+          parsed.data.idempotency_key,
+        ),
+      });
+    });
+    return transaction.immediate();
+  }
+
+  private sessionKey(id: string, operation: string, key: string): string {
+    return createHash("sha256")
+      .update(JSON.stringify([id, operation, key]))
+      .digest("hex");
+  }
+
+  public addCard(
+    ownerId: string,
+    id: string,
+    input: AddSessionCardInput,
+  ): SessionCard {
+    const parsed = addSessionCardSchema.safeParse(input);
+    if (!parsed.success) throw validationError(parsed.error);
+    const session = this.get(ownerId, id);
+    if (session.status === "completed")
+      throw new DomainError("CONFLICT", "Completed sessions cannot add cards");
+    const payload = JSON.stringify({
+      session_id: id,
+      draw_id: parsed.data.draw_id ?? null,
+      card_id: parsed.data.card_id ?? null,
+    });
+    const transaction = this.database.transaction(() => {
+      const currentSession = this.get(ownerId, id);
+      if (currentSession.status === "completed")
+        throw new DomainError(
+          "CONFLICT",
+          "Completed sessions cannot add cards",
+        );
+      const replay = this.database
+        .prepare(
+          "SELECT * FROM session_cards WHERE owner_id = ? AND idempotency_key = ?",
+        )
+        .get(ownerId, parsed.data.idempotency_key) as
+        SessionCardRow | undefined;
+      if (replay) {
+        if (replay.request_payload !== payload)
+          throw new DomainError(
+            "CONFLICT",
+            "Idempotency key was already used for a different session card",
+            "idempotency_key",
+          );
+        return sessionCardFromRow(replay);
+      }
+
+      const cards = new CardService(this.database, this.now, this.makeId);
+      const draw = parsed.data.draw_id
+        ? cards.getDraw(ownerId, parsed.data.draw_id)
+        : null;
+      if (draw && (draw.session_id !== id || draw.status !== "drawn"))
+        throw new DomainError(
+          "CONFLICT",
+          "Only the session's current unhandled draw can be used",
+        );
+      const card = draw
+        ? draw.card_snapshot
+        : cards.get(ownerId, parsed.data.card_id!);
+      const addition: SessionCard = {
+        id: this.makeId(),
+        owner_id: ownerId,
+        session_id: id,
+        card_id: card.id,
+        draw_id: draw?.id ?? null,
+        card_snapshot: card,
+        added_at: this.now().toISOString(),
+      };
+      this.database
+        .prepare(
+          `INSERT INTO session_cards
+           (id, owner_id, session_id, card_id, draw_id, card_snapshot, added_at, idempotency_key, request_payload)
+           VALUES (@id, @owner_id, @session_id, @card_id, @draw_id, @card_snapshot, @added_at, @idempotency_key, @request_payload)`,
+        )
+        .run({
+          ...addition,
+          card_snapshot: JSON.stringify(addition.card_snapshot),
+          idempotency_key: parsed.data.idempotency_key,
+          request_payload: payload,
+        });
+      if (draw)
+        this.database
+          .prepare(
+            "UPDATE card_draws SET status = 'used' WHERE owner_id = ? AND id = ? AND status = 'drawn'",
+          )
+          .run(ownerId, draw.id);
+      return addition;
+    });
+    return transaction.immediate();
+  }
+
+  public listCards(ownerId: string, id: string): SessionCard[] {
+    this.get(ownerId, id);
+    return (
+      this.database
+        .prepare(
+          `SELECT * FROM session_cards WHERE owner_id = ? AND session_id = ?
+           ORDER BY added_at ASC, id ASC`,
+        )
+        .all(ownerId, id) as SessionCardRow[]
+    ).map(sessionCardFromRow);
+  }
+
+  public sharedMaterials(ownerId: string, id: string): SharedSessionMaterials {
+    const session = this.get(ownerId, id);
+    return {
+      id: session.id,
+      effective_at: session.effective_at,
+      timezone: session.timezone,
+      participant_labels: session.participant_labels,
+      status: session.status,
+      cards: this.listCards(ownerId, id).map((card) => {
+        const addition = { ...card };
+        const snapshot = { ...card.card_snapshot };
+        delete (addition as Partial<SessionCard>).owner_id;
+        delete (snapshot as Partial<Card>).owner_id;
+        return { ...addition, card_snapshot: snapshot };
+      }),
+    };
+  }
+
+  public list(
+    ownerId: string,
+    input: SessionListQuery,
+  ): { items: ConversationSession[]; next_cursor: string | null } {
+    const parsed = sessionListQuerySchema.safeParse(input);
+    if (!parsed.success) throw validationError(parsed.error);
+    const cursor = parsed.data.cursor
+      ? decodeCursor(parsed.data.cursor)
+      : undefined;
+    const rows = this.database
+      .prepare(
+        `SELECT * FROM conversation_sessions
+         WHERE owner_id = @owner_id
+           AND (@status IS NULL OR status = @status)
+           AND (@cursor_created_at IS NULL OR created_at > @cursor_created_at
+             OR (created_at = @cursor_created_at AND id > @cursor_id))
+         ORDER BY created_at ASC, id ASC
+         LIMIT @fetch_limit`,
+      )
+      .all({
+        owner_id: ownerId,
+        status: parsed.data.status ?? null,
+        cursor_created_at: cursor?.created_at ?? null,
+        cursor_id: cursor?.id ?? null,
+        fetch_limit: parsed.data.limit + 1,
+      }) as SessionRow[];
+    const sessions = rows.map(sessionFromRow);
+    const items = sessions.slice(0, parsed.data.limit);
+    return {
+      items,
+      next_cursor:
+        sessions.length > parsed.data.limit
+          ? encodeCursor(items[items.length - 1]!)
+          : null,
+    };
+  }
+
+  public complete(ownerId: string, id: string): ConversationSession {
+    const transaction = this.database.transaction(() => {
+      const existing = this.get(ownerId, id);
+      if (existing.status === "completed")
+        throw new DomainError("CONFLICT", "Session is already completed");
+      const updatedAt = this.now().toISOString();
+      const result = this.database
+        .prepare(
+          `UPDATE conversation_sessions SET status = 'completed', updated_at = ?
+           WHERE owner_id = ? AND id = ? AND status = 'active'`,
+        )
+        .run(updatedAt, ownerId, id);
+      if (result.changes !== 1)
+        throw new DomainError("CONFLICT", "Session is already completed");
+      return {
+        ...existing,
+        status: "completed" as const,
+        updated_at: updatedAt,
+      };
+    });
+    return transaction.immediate();
+  }
+
+  public update(
+    ownerId: string,
+    id: string,
+    patch: unknown,
+  ): ConversationSession {
+    const parsed = updateSessionSchema.safeParse(patch);
+    if (!parsed.success) throw validationError(parsed.error);
+    const transaction = this.database.transaction(() => {
+      const existing = this.get(ownerId, id);
+      if (existing.status === "completed")
+        throw new DomainError(
+          "CONFLICT",
+          "Completed sessions cannot be updated",
+        );
+      const next = {
+        ...existing,
+        ...parsed.data,
+        updated_at: this.now().toISOString(),
+      };
+      this.database
+        .prepare(
+          `UPDATE conversation_sessions SET effective_at = @effective_at, timezone = @timezone,
+       participant_labels = @participant_labels, private_reflection = @private_reflection,
+       updated_at = @updated_at WHERE owner_id = @owner_id AND id = @id`,
+        )
+        .run({
+          ...next,
+          participant_labels: JSON.stringify(next.participant_labels),
+        });
+      return next;
+    });
+    return transaction.immediate();
+  }
+
+  public delete(ownerId: string, id: string): { id: string; deleted: true } {
+    this.get(ownerId, id);
+    const transaction = this.database.transaction(() => {
+      this.database
+        .prepare(
+          "DELETE FROM session_draw_receipts WHERE owner_id = ? AND session_id = ?",
+        )
+        .run(ownerId, id);
+      this.database
+        .prepare("DELETE FROM card_draws WHERE owner_id = ? AND session_id = ?")
+        .run(ownerId, id);
+      this.database
+        .prepare(
+          "DELETE FROM conversation_sessions WHERE owner_id = ? AND id = ?",
+        )
+        .run(ownerId, id);
+    });
+    transaction.immediate();
     return { id, deleted: true };
   }
 }
