@@ -885,27 +885,35 @@ export class ConversationSessionService {
   public skipDraw(ownerId: string, id: string, input: SkipCardInput): CardDraw {
     const parsed = skipCardSchema.safeParse(input);
     if (!parsed.success) throw validationError(parsed.error);
-    const session = this.get(ownerId, id);
-    if (session.status === "completed")
-      throw new DomainError("CONFLICT", "Completed sessions cannot skip cards");
-    const draw = new CardService(this.database).getDraw(
-      ownerId,
-      parsed.data.draw_id,
-    );
-    if (draw.session_id !== id)
-      throw new DomainError(
-        "CONFLICT",
-        "Only a draw from this session can be skipped",
+    const transaction = this.database.transaction(() => {
+      const session = this.get(ownerId, id);
+      if (session.status === "completed")
+        throw new DomainError(
+          "CONFLICT",
+          "Completed sessions cannot skip cards",
+        );
+      const cards = new CardService(
+        this.database,
+        this.now,
+        this.makeId,
+        this.random,
       );
-    return new CardService(
-      this.database,
-      this.now,
-      this.makeId,
-      this.random,
-    ).skip(ownerId, {
-      ...parsed.data,
-      idempotency_key: this.sessionKey(id, "skip", parsed.data.idempotency_key),
+      const draw = cards.getDraw(ownerId, parsed.data.draw_id);
+      if (draw.session_id !== id)
+        throw new DomainError(
+          "CONFLICT",
+          "Only a draw from this session can be skipped",
+        );
+      return cards.skip(ownerId, {
+        ...parsed.data,
+        idempotency_key: this.sessionKey(
+          id,
+          "skip",
+          parsed.data.idempotency_key,
+        ),
+      });
     });
+    return transaction.immediate();
   }
 
   private sessionKey(id: string, operation: string, key: string): string {
