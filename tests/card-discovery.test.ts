@@ -167,9 +167,12 @@ describe("CardService draws", () => {
     expect(first.exhaustion_explanation).toBeNull();
     expect(fourth.draw.card_id).toBe("card-1");
     expect(fourth.exhaustion_explanation).toMatch(/recent/i);
-    expect(cards.draw("owner-1", { idempotency_key: "draw-4" })).toEqual(
-      fourth,
-    );
+    expect(
+      cards.draw("owner-1", {
+        idempotency_key: "draw-4",
+        deck_id: "deck-1",
+      }),
+    ).toEqual(fourth);
   });
 
   it("uses insertion order when fixed timestamps and opaque IDs do not sort chronologically", () => {
@@ -177,7 +180,12 @@ describe("CardService draws", () => {
     const ids = ["deck-fixed", "card-a", "card-b", "z-draw", "a-draw"];
     const makeId = () => ids.shift()!;
     const decks = new DeckService(database, () => new Date(0), makeId);
-    const cards = new CardService(database, () => new Date(1000), makeId);
+    const cards = new CardService(
+      database,
+      () => new Date(1000),
+      makeId,
+      () => 0,
+    );
     decks.create("owner-1", deckInput);
     for (const question of ["First", "Second"]) {
       cards.create("owner-1", {
