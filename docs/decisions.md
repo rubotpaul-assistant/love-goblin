@@ -19,3 +19,5 @@
 - Require the exact phrase `DELETE_ALL_USER_DATA` for full owner deletion. Retain only a content-free deletion receipt so retries across processes and restarts return the original outcome; preserve read-only `warmly` catalog records.
 - Full deletion covers the active local database only. It cannot delete export artifacts already handed to the user, filesystem snapshots, or external backups; their operator must remove those copies separately.
 - Do not claim encryption at rest: SQLite data and export artifacts rely on host storage protection. Export files use mode `0600`, CSV bundle directories use `0700`, and the configured artifact parent is created with `0700` when absent.
+- Expose local capabilities through the official MCP TypeScript SDK over stdio. Resolve owner, database, and export paths from local process configuration rather than tool arguments; preserve domain envelopes and validation at the transport boundary.
+- Keep authoritative Warmly MCP reads explicit: request `catalog_origin: "warmly"` and return `INTEGRATION_UNAVAILABLE` until a verified upstream contract and credentials exist. Never synthesize upstream catalog data.

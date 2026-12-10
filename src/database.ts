@@ -9,6 +9,8 @@ import {
   CardListQuery,
   createCardSchema,
   createDeckSchema,
+  deckListQuerySchema,
+  DeckListQuery,
   Deck,
   DomainError,
   drawCardSchema,
@@ -388,6 +390,46 @@ export class DeckService {
       .get(ownerId, id) as DeckRow | undefined;
     if (!row) throw new DomainError("NOT_FOUND", "Deck not found");
     return deckFromRow(row);
+  }
+
+  public list(
+    ownerId: string,
+    input: DeckListQuery,
+  ): { items: Deck[]; next_cursor: string | null } {
+    const parsed = deckListQuerySchema.safeParse(input);
+    if (!parsed.success) throw validationError(parsed.error);
+    if (parsed.data.catalog_origin === "warmly")
+      throw new DomainError(
+        "INTEGRATION_UNAVAILABLE",
+        "Warmly catalog access is unavailable; configure the authoritative Warmly integration and retry",
+        "catalog_origin",
+      );
+    const cursor = parsed.data.cursor
+      ? decodeCursor(parsed.data.cursor)
+      : undefined;
+    const rows = this.database
+      .prepare(
+        `SELECT * FROM decks
+         WHERE owner_id = ? AND catalog_origin = 'custom' AND archived = 0
+         ORDER BY created_at ASC, id ASC`,
+      )
+      .all(ownerId) as DeckRow[];
+    const available = rows
+      .map(deckFromRow)
+      .filter(
+        (deck) =>
+          !cursor ||
+          deck.created_at > cursor.created_at ||
+          (deck.created_at === cursor.created_at && deck.id > cursor.id),
+      );
+    const items = available.slice(0, parsed.data.limit);
+    return {
+      items,
+      next_cursor:
+        available.length > parsed.data.limit
+          ? encodeCursor(items[items.length - 1]!)
+          : null,
+    };
   }
 
   public update(ownerId: string, id: string, patch: unknown): Deck {
