@@ -1072,17 +1072,26 @@ export class ConversationSessionService {
   }
 
   public complete(ownerId: string, id: string): ConversationSession {
-    const existing = this.get(ownerId, id);
-    if (existing.status === "completed")
-      throw new DomainError("CONFLICT", "Session is already completed");
-    const updatedAt = this.now().toISOString();
-    this.database
-      .prepare(
-        `UPDATE conversation_sessions SET status = 'completed', updated_at = ?
-         WHERE owner_id = ? AND id = ? AND status = 'active'`,
-      )
-      .run(updatedAt, ownerId, id);
-    return { ...existing, status: "completed", updated_at: updatedAt };
+    const transaction = this.database.transaction(() => {
+      const existing = this.get(ownerId, id);
+      if (existing.status === "completed")
+        throw new DomainError("CONFLICT", "Session is already completed");
+      const updatedAt = this.now().toISOString();
+      const result = this.database
+        .prepare(
+          `UPDATE conversation_sessions SET status = 'completed', updated_at = ?
+           WHERE owner_id = ? AND id = ? AND status = 'active'`,
+        )
+        .run(updatedAt, ownerId, id);
+      if (result.changes !== 1)
+        throw new DomainError("CONFLICT", "Session is already completed");
+      return {
+        ...existing,
+        status: "completed" as const,
+        updated_at: updatedAt,
+      };
+    });
+    return transaction.immediate();
   }
 
   public update(
