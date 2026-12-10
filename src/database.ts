@@ -50,19 +50,21 @@ CREATE TABLE IF NOT EXISTS cards (
 );
 CREATE INDEX IF NOT EXISTS cards_owner_id_deck_id ON cards(owner_id, deck_id);
 CREATE TABLE IF NOT EXISTS card_draws (
-  id TEXT PRIMARY KEY,
+  draw_order INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
   owner_id TEXT NOT NULL,
   card_id TEXT NOT NULL,
   card_snapshot TEXT NOT NULL,
   drawn_at TEXT NOT NULL,
   status TEXT NOT NULL CHECK (status IN ('drawn', 'skipped', 'used')),
   session_id TEXT,
+  exhaustion_explanation TEXT,
   idempotency_key TEXT NOT NULL,
   request_payload TEXT NOT NULL,
   UNIQUE (owner_id, idempotency_key)
 );
 CREATE INDEX IF NOT EXISTS card_draws_owner_history
-  ON card_draws(owner_id, drawn_at DESC, id DESC);
+  ON card_draws(owner_id, draw_order DESC);
 CREATE TABLE IF NOT EXISTS favorites (
   owner_id TEXT NOT NULL,
   card_id TEXT NOT NULL,
@@ -87,7 +89,9 @@ type CardRow = Omit<Card, "active" | "topics" | "relationship_contexts"> & {
   relationship_contexts: string;
 };
 type CardDrawRow = Omit<CardDraw, "card_snapshot"> & {
+  draw_order: number;
   card_snapshot: string;
+  exhaustion_explanation: string | null;
   idempotency_key: string;
   request_payload: string;
 };
@@ -366,7 +370,10 @@ export class CardService {
             "Idempotency key was already used with different draw filters",
             "idempotency_key",
           );
-        return { draw: drawFromRow(replay), exhaustion_explanation: null };
+        return {
+          draw: drawFromRow(replay),
+          exhaustion_explanation: replay.exhaustion_explanation,
+        };
       }
 
       const eligible: Card[] = [];
@@ -393,10 +400,10 @@ export class CardService {
 
       const history = this.database
         .prepare(
-          `SELECT card_id, drawn_at, id FROM card_draws
-         WHERE owner_id = ? ORDER BY drawn_at DESC, id DESC`,
+          `SELECT card_id, draw_order FROM card_draws
+         WHERE owner_id = ? ORDER BY draw_order DESC`,
         )
-        .all(ownerId) as { card_id: string; drawn_at: string; id: string }[];
+        .all(ownerId) as { card_id: string; draw_order: number }[];
       const recent = new Set(history.slice(0, 10).map((row) => row.card_id));
       const notRecent = eligible.filter((card) => !recent.has(card.id));
       let selected =
@@ -431,12 +438,13 @@ export class CardService {
       this.database
         .prepare(
           `INSERT INTO card_draws
-         (id, owner_id, card_id, card_snapshot, drawn_at, status, session_id, idempotency_key, request_payload)
-         VALUES (@id, @owner_id, @card_id, @card_snapshot, @drawn_at, @status, @session_id, @idempotency_key, @request_payload)`,
+         (id, owner_id, card_id, card_snapshot, drawn_at, status, session_id, exhaustion_explanation, idempotency_key, request_payload)
+         VALUES (@id, @owner_id, @card_id, @card_snapshot, @drawn_at, @status, @session_id, @exhaustion_explanation, @idempotency_key, @request_payload)`,
         )
         .run({
           ...draw,
           card_snapshot: JSON.stringify(draw.card_snapshot),
+          exhaustion_explanation: exhaustionExplanation,
           idempotency_key: parsed.data.idempotency_key,
           request_payload: requestPayload,
         });

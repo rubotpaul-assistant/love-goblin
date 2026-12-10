@@ -167,6 +167,43 @@ describe("CardService draws", () => {
     expect(first.exhaustion_explanation).toBeNull();
     expect(fourth.draw.card_id).toBe("card-1");
     expect(fourth.exhaustion_explanation).toMatch(/recent/i);
+    expect(cards.draw("owner-1", { idempotency_key: "draw-4" })).toEqual(
+      fourth,
+    );
+  });
+
+  it("uses insertion order when fixed timestamps and opaque IDs do not sort chronologically", () => {
+    const database = new Database(":memory:");
+    const ids = ["deck-fixed", "card-a", "card-b", "z-draw", "a-draw"];
+    const makeId = () => ids.shift()!;
+    const decks = new DeckService(database, () => new Date(0), makeId);
+    const cards = new CardService(database, () => new Date(1000), makeId);
+    decks.create("owner-1", deckInput);
+    for (const question of ["First", "Second"]) {
+      cards.create("owner-1", {
+        deck_id: "deck-fixed",
+        question,
+        depth: "gentle",
+        topics: ["connection"],
+        relationship_contexts: ["partners"],
+        estimated_minutes: 5,
+        origin: "custom",
+      });
+    }
+
+    expect(
+      cards.draw("owner-1", { idempotency_key: "fixed-1" }).draw.card_id,
+    ).toBe("card-a");
+    expect(
+      cards.draw("owner-1", { idempotency_key: "fixed-2" }).draw.card_id,
+    ).toBe("card-b");
+    expect(
+      database
+        .prepare(
+          "SELECT id FROM card_draws WHERE owner_id = ? ORDER BY draw_order DESC",
+        )
+        .all("owner-1"),
+    ).toEqual([{ id: "a-draw" }, { id: "z-draw" }]);
   });
 
   it("persists an immutable snapshot and rejects a draw with no hard-filter match", () => {
