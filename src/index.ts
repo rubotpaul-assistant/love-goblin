@@ -9,6 +9,7 @@ export function main(): void {
 }
 
 export * from "./database";
+export * from "./companion";
 export * from "./domain";
 export * from "./http";
 export * from "./mcp";

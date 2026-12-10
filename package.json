@@ -10,6 +10,7 @@
   "scripts": {
     "build": "tsc",
     "start": "node dist/cli.js",
+    "companion": "node dist/companion-cli.js",
     "mcp": "node dist/mcp-cli.js",
     "test": "vitest run",
     "test:e2e": "vitest run --config vitest.e2e.config.mts",

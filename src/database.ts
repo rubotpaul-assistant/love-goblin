@@ -113,6 +113,14 @@ CREATE TABLE IF NOT EXISTS operation_receipts (
   request_payload TEXT NOT NULL,
   PRIMARY KEY (owner_id, operation, idempotency_key)
 );
+CREATE TABLE IF NOT EXISTS companion_creation_receipts (
+  owner_id TEXT NOT NULL,
+  operation TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  request_payload TEXT NOT NULL,
+  response_payload TEXT NOT NULL,
+  PRIMARY KEY (owner_id, operation, idempotency_key)
+);
 CREATE TABLE IF NOT EXISTS conversation_sessions (
   id TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL,
@@ -2152,6 +2160,7 @@ export class OwnerDataService {
           "favorites",
           "card_draws",
           "operation_receipts",
+          "companion_creation_receipts",
         ]) {
           this.database
             .prepare(`DELETE FROM ${table} WHERE owner_id = ?`)

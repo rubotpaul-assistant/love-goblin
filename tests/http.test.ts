@@ -54,6 +54,23 @@ describe("local HTTP foundation", () => {
     expect(accepted.statusCode).toBe(200);
   });
 
+  it("permits mutations from the companion's default listener origin", async () => {
+    const server = createHttpServer();
+    servers.push(server);
+    server.post("/probe", async () => ({ ok: true }));
+
+    const response = await server.inject({
+      method: "POST",
+      url: "/probe",
+      headers: { origin: "http://127.0.0.1:3000" },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["access-control-allow-origin"]).toBe(
+      "http://127.0.0.1:3000",
+    );
+  });
+
   it("handles preflight and advertises idempotency", async () => {
     const response = await makeServer().inject({
       method: "OPTIONS",
@@ -179,6 +196,53 @@ describe("local HTTP foundation", () => {
       headers,
     });
     expect(deleted.json().data).toEqual({ id, deleted: true });
+  });
+
+  it("durably replays companion creation requests and rejects changed payloads", async () => {
+    const database = new Database(":memory:");
+    const server = createHttpServer({ database, ownerId: "alice" });
+    servers.push(server);
+    const headers = {
+      "x-love-goblin-client": "local",
+      "idempotency-key": "create-deck-once",
+    };
+    const payload = {
+      name: "Us",
+      description: null,
+      catalog_origin: "custom",
+      access_scope: "private",
+    };
+
+    const first = await server.inject({
+      method: "POST",
+      url: "/decks",
+      headers,
+      payload,
+    });
+    const replay = await server.inject({
+      method: "POST",
+      url: "/decks",
+      headers,
+      payload,
+    });
+    expect(replay.json().data).toEqual(first.json().data);
+    expect(
+      database
+        .prepare("SELECT COUNT(*) AS count FROM decks WHERE owner_id = ?")
+        .get("alice"),
+    ).toEqual({ count: 1 });
+
+    const conflict = await server.inject({
+      method: "POST",
+      url: "/decks",
+      headers,
+      payload: { ...payload, name: "Changed" },
+    });
+    expect(conflict.statusCode).toBe(409);
+    expect(conflict.json().error).toMatchObject({
+      code: "CONFLICT",
+      field: "idempotency_key",
+    });
   });
 
   it("serves the companion shell and persisted owner-scoped browsing data", async () => {

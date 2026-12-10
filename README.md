@@ -47,7 +47,17 @@ The stdio MCP server and its complete tool reference are documented in
 [`docs/mcp.md`](docs/mcp.md).
 
 The local companion UI is served by the application on a loopback address. It
-provides persisted deck/card workflows, session history, private memories,
+can be started after building with:
+
+```bash
+npm run build
+LOVE_GOBLIN_OWNER_ID=local-owner npm run companion
+```
+
+It listens on `127.0.0.1:3000` and stores data in `love-goblin.sqlite` by
+default. `LOVE_GOBLIN_PORT`, `LOVE_GOBLIN_DATABASE`, and
+`LOVE_GOBLIN_EXPORT_DIRECTORY` override those local settings.
+It provides persisted deck/card workflows, session history, private memories,
 invitation settings and inbox, exports, and exact-confirmation full deletion.
 It does not provide or simulate the unavailable authoritative Warmly catalog.
 

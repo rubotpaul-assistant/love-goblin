@@ -153,27 +153,38 @@ const COMPANION_HTML = `<!doctype html>
         if (!body.ok) throw new Error(body.error.message);
         return body.data;
       }
+      async function allPages(path) {
+        const items = []; let cursor = null;
+        do {
+          const query = new URLSearchParams(path.searchParams);
+          query.set('limit', '100');
+          if (cursor) query.set('cursor', cursor); else query.delete('cursor');
+          const page = await request(path.pathname + '?' + query);
+          items.push(...page.items); cursor = page.next_cursor;
+        } while (cursor);
+        return items;
+      }
       async function showCards(deck, selected) {
         selectedDeck = deck; selectedButton = selected; cardForm.hidden = false; drawButton.hidden = false; drawnCard.replaceChildren();
         document.querySelectorAll('#decks button').forEach((button) => button.setAttribute('aria-current', String(button === selected)));
         cards.replaceChildren();
         const query = new URLSearchParams({ deck_id: deck.id });
         if (depthFilter.value) query.set('depth', depthFilter.value);
-        const page = await request('/api/cards?' + query);
-        if (page.items.length === 0) cards.append(Object.assign(document.createElement('p'), { textContent: 'No cards in this deck yet.' }));
-        for (const card of page.items) {
+        const items = await allPages(new URL('/api/cards?' + query, location.origin));
+        if (items.length === 0) cards.append(Object.assign(document.createElement('p'), { textContent: 'No cards in this deck yet.' }));
+        for (const card of items) {
           const article = document.createElement('article'); article.className = 'card';
           const question = document.createElement('div'); question.append(text(card.question));
           const meta = document.createElement('div'); meta.className = 'meta'; meta.append(text(card.depth + ' · ' + card.estimated_minutes + ' min'));
           article.append(question, meta); cards.append(article);
         }
-        status.textContent = 'Showing ' + page.items.length + ' cards from ' + deck.name + '.';
+        status.textContent = 'Showing ' + items.length + ' cards from ' + deck.name + '.';
       }
       async function loadDecks(selectId) {
-        const page = await request('/api/decks');
+        const items = await allPages(new URL('/api/decks', location.origin));
         decks.replaceChildren();
-        if (page.items.length === 0) { decks.append(Object.assign(document.createElement('p'), { textContent: 'No custom decks yet.' })); status.textContent = 'Create a deck to begin.'; return; }
-        for (const deck of page.items) {
+        if (items.length === 0) { decks.append(Object.assign(document.createElement('p'), { textContent: 'No custom decks yet.' })); status.textContent = 'Create a deck to begin.'; return; }
+        for (const deck of items) {
           const button = document.createElement('button'); button.type = 'button'; button.append(text(deck.name));
           button.addEventListener('click', () => showCards(deck, button).catch(showError)); decks.append(button);
           if (deck.id === selectId) await showCards(deck, button);
@@ -210,9 +221,9 @@ const COMPANION_HTML = `<!doctype html>
         } catch (error) { showError(error); }
       });
       async function loadSessions() {
-        const page = await request('/api/sessions'); sessions.replaceChildren();
-        if (page.items.length === 0) { sessions.append(Object.assign(document.createElement('p'), { textContent: 'No saved sessions yet.' })); return; }
-        for (const session of page.items) {
+        const items = await allPages(new URL('/api/sessions', location.origin)); sessions.replaceChildren();
+        if (items.length === 0) { sessions.append(Object.assign(document.createElement('p'), { textContent: 'No saved sessions yet.' })); return; }
+        for (const session of items) {
           const article = document.createElement('article'); article.className = 'card';
           const heading = document.createElement('h3'); heading.append(text(new Date(session.effective_at).toLocaleString()));
           const meta = document.createElement('div'); meta.className = 'meta'; meta.append(text(session.status + (session.participant_labels.length ? ' · ' + session.participant_labels.join(', ') : '')));
@@ -230,9 +241,9 @@ const COMPANION_HTML = `<!doctype html>
       });
       async function loadMemories() {
         const query = new URLSearchParams(); if (memoryFilter.value.trim()) query.set('subject_label', memoryFilter.value.trim());
-        const page = await request('/api/memories?' + query); memories.replaceChildren();
-        if (page.items.length === 0) { memories.append(Object.assign(document.createElement('p'), { textContent: 'No saved memories yet.' })); return; }
-        for (const memory of page.items) {
+        const items = await allPages(new URL('/api/memories?' + query, location.origin)); memories.replaceChildren();
+        if (items.length === 0) { memories.append(Object.assign(document.createElement('p'), { textContent: 'No saved memories yet.' })); return; }
+        for (const memory of items) {
           const article = document.createElement('article'); article.className = 'card';
           const content = document.createElement('p'); content.append(text(memory.content));
           const meta = document.createElement('div'); meta.className = 'meta'; meta.append(text((memory.subject_label || 'No subject') + ' · ' + memory.sensitivity));
@@ -249,9 +260,9 @@ const COMPANION_HTML = `<!doctype html>
       });
       memoryFilter.addEventListener('change', () => loadMemories().catch(showError));
       async function loadSchedules() {
-        const page = await request('/api/invitation-schedules'); schedules.replaceChildren();
-        if (page.items.length === 0) schedules.append(Object.assign(document.createElement('p'), { textContent: 'No invitation schedules yet.' }));
-        for (const schedule of page.items) {
+        const items = await allPages(new URL('/api/invitation-schedules', location.origin)); schedules.replaceChildren();
+        if (items.length === 0) schedules.append(Object.assign(document.createElement('p'), { textContent: 'No invitation schedules yet.' }));
+        for (const schedule of items) {
           const article = document.createElement('article'); article.className = 'card';
           const summary = document.createElement('p'); summary.append(text('Day ' + schedule.days_of_week.join(', ') + ' at ' + schedule.local_time + ' · ' + schedule.timezone));
           const toggle = document.createElement('button'); toggle.type = 'button'; toggle.textContent = schedule.enabled ? 'Pause schedule' : 'Resume schedule';
@@ -260,9 +271,9 @@ const COMPANION_HTML = `<!doctype html>
         }
       }
       async function loadInbox() {
-        const page = await request('/api/invitations'); inbox.replaceChildren();
-        if (page.items.length === 0) { inbox.append(Object.assign(document.createElement('p'), { textContent: 'No invitations yet.' })); return; }
-        for (const invitation of page.items) { const article = document.createElement('article'); article.className = 'card'; const message = document.createElement('p'); message.append(text('Invitation for ' + new Date(invitation.scheduled_at).toLocaleString())); article.append(message); inbox.append(article); }
+        const items = await allPages(new URL('/api/invitations', location.origin)); inbox.replaceChildren();
+        if (items.length === 0) { inbox.append(Object.assign(document.createElement('p'), { textContent: 'No invitations yet.' })); return; }
+        for (const invitation of items) { const article = document.createElement('article'); article.className = 'card'; const message = document.createElement('p'); message.append(text('Invitation for ' + new Date(invitation.scheduled_at).toLocaleString())); article.append(message); inbox.append(article); }
       }
       scheduleForm.addEventListener('submit', async (event) => {
         event.preventDefault(); const localTime = scheduleForm.elements.local_time;
@@ -353,6 +364,8 @@ export function createHttpServer(
   const ownerId = options.ownerId ?? "local";
   const allowedOrigins = normalizeOrigins(
     options.allowedOrigins ?? [
+      "http://127.0.0.1:3000",
+      "http://localhost:3000",
       "http://127.0.0.1:4173",
       "http://localhost:4173",
     ],
@@ -369,6 +382,51 @@ export function createHttpServer(
       options.database,
       options.artifactDirectory ?? "love-goblin-exports",
     );
+    function createWithReceipt<T>(
+      operation: string,
+      keyHeader: string | string[] | undefined,
+      body: unknown,
+      create: () => T,
+    ): T {
+      const key = Array.isArray(keyHeader) ? keyHeader[0] : keyHeader;
+      if (key === undefined) return create();
+      if (!key.trim() || key.length > 200)
+        throw new DomainError(
+          "VALIDATION_ERROR",
+          "A valid Idempotency-Key header is required",
+          "idempotency_key",
+        );
+      const requestPayload = JSON.stringify(body);
+      const transaction = options.database!.transaction(() => {
+        const receipt = options
+          .database!.prepare(
+            `SELECT request_payload, response_payload
+             FROM companion_creation_receipts
+             WHERE owner_id = ? AND operation = ? AND idempotency_key = ?`,
+          )
+          .get(ownerId, operation, key) as
+          { request_payload: string; response_payload: string } | undefined;
+        if (receipt) {
+          if (receipt.request_payload !== requestPayload)
+            throw new DomainError(
+              "CONFLICT",
+              "Idempotency key was already used with a different request",
+              "idempotency_key",
+            );
+          return JSON.parse(receipt.response_payload) as T;
+        }
+        const result = create();
+        options
+          .database!.prepare(
+            `INSERT INTO companion_creation_receipts
+             (owner_id, operation, idempotency_key, request_payload, response_payload)
+             VALUES (?, ?, ?, ?, ?)`,
+          )
+          .run(ownerId, operation, key, requestPayload, JSON.stringify(result));
+        return result;
+      });
+      return transaction.immediate();
+    }
     server.setErrorHandler((error, _request, reply) => {
       if (error instanceof DomainError) {
         return reply.code(statusFor(error)).send({
@@ -403,7 +461,12 @@ export function createHttpServer(
     server.post<{ Body: unknown }>("/decks", async (request, reply) =>
       reply.code(201).send({
         ok: true,
-        data: decks.create(ownerId, request.body),
+        data: createWithReceipt(
+          "create_deck",
+          request.headers["idempotency-key"],
+          request.body,
+          () => decks.create(ownerId, request.body),
+        ),
       }),
     );
     server.get<{ Querystring: { cursor?: string; limit?: string } }>(
@@ -445,7 +508,12 @@ export function createHttpServer(
     server.post<{ Body: unknown }>("/cards", async (request, reply) =>
       reply.code(201).send({
         ok: true,
-        data: cards.create(ownerId, request.body),
+        data: createWithReceipt(
+          "create_card",
+          request.headers["idempotency-key"],
+          request.body,
+          () => cards.create(ownerId, request.body),
+        ),
       }),
     );
     server.get<{ Params: { id: string } }>("/cards/:id", async (request) => ({
@@ -512,7 +580,12 @@ export function createHttpServer(
       data: { items: cards.listFavorites(ownerId) },
     }));
     server.post<{ Body: unknown }>("/api/sessions", async (request, reply) => {
-      const session = sessions.create(ownerId, request.body);
+      const session = createWithReceipt(
+        "create_session",
+        request.headers["idempotency-key"],
+        request.body,
+        () => sessions.create(ownerId, request.body),
+      );
       return reply.code(201).send({
         ok: true,
         data: sessions.sharedMaterials(ownerId, session.id),
